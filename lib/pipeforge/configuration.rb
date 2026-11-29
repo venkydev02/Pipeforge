@@ -3,7 +3,7 @@
 require "yaml"
 
 module Pipeforge
-  # The settings of the engine, reached from the module itself: every part of the engine reads
+  # The settings of Pipeforge, reached from the module itself: every part reads
   # the ones it needs here, for example +Pipeforge::Configuration.execution.chunk_size+.
   #
   # {.load} reads them from the conventional file, +config/pipeforge.yml+, relative to the
@@ -23,7 +23,7 @@ module Pipeforge
   # @example
   #   Pipeforge::Configuration.execution.chunk_size  # => 2000
   module Configuration
-    # Where the engine looks for its settings, by convention.
+    # Where Pipeforge looks for its settings, by convention.
     DEFAULT_PATH = "config/pipeforge.yml"
 
     # The +execution+ section: +chunk_size+ is how many rows are read and processed at a time.
@@ -78,20 +78,15 @@ module Pipeforge
 
       private
 
-      # The sections under +engine:+ in the file; empty when the file has none, or when there is
-      # no file (every setting then has its default). A section the engine does not know is
+      # The sections of the file, which are its top-level entries; empty when the file has none, or when there is
+      # no file (every setting then has its default). A section that is not known is
       # recorded as an error, and the rest is still read.
       def read_sections
         return {} unless File.file?(DEFAULT_PATH)
 
-        document = YAML.safe_load_file(DEFAULT_PATH) || {}
-        unless document.is_a?(Hash)
-          fail_fast(message: ArgumentMessages::MESSAGES.fetch(:settings_not_name_value_entries).call)
-        end
-
-        sections = document["engine"] || {}
+        sections = YAML.safe_load_file(DEFAULT_PATH) || {}
         unless sections.is_a?(Hash)
-          fail_fast(message: ArgumentMessages::MESSAGES.fetch(:settings_engine_not_sections).call)
+          fail_fast(message: ArgumentMessages::MESSAGES.fetch(:settings_not_name_value_entries).call)
         end
 
         (sections.keys.map(&:to_s) - SECTION_NAMES).each do |section_name|

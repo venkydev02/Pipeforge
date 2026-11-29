@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.shared_context "with the real collaborators of the engine spied" do
+RSpec.shared_context "with the real collaborators of the migration spied" do
   let(:reusable_ios) { [] }
   let(:source_readers) { [] }
   let(:targets) { [] }
@@ -69,7 +69,7 @@ RSpec.shared_examples "a refused argument of run" do
   end
 end
 
-RSpec.describe Pipeforge::Engine do
+RSpec.describe Pipeforge::Migration do
   # The installed class is one for the whole process.
   around do |example|
     installed_class = described_class.target_class
@@ -80,14 +80,14 @@ RSpec.describe Pipeforge::Engine do
 
   let(:contact_model) do
     define_model(
-      name: "EngineSpecContact",
+      name: "MigrationSpecContact",
       columns: ->(table) {
         table.string :email
         table.string :nickname
       }
     )
   end
-  let(:engine) { described_class.new(source_io: source_io, target_model_name: contact_model.name) }
+  let(:migration) { described_class.new(source_io: source_io, target_model_name: contact_model.name) }
 
   describe ".install_target" do
     let(:first_class) { Class.new }
@@ -120,7 +120,7 @@ RSpec.describe Pipeforge::Engine do
       let(:source_io) { csv_io("Mail,Age\n") }
       let(:target_model_name) { contact_model.name }
 
-      it "gives an Engine" do
+      it "gives a Migration" do
         expect(building).to be_an_instance_of(described_class)
       end
     end
@@ -162,7 +162,7 @@ RSpec.describe Pipeforge::Engine do
     end
 
     describe "collaboration" do
-      include_context "with the real collaborators of the engine spied"
+      include_context "with the real collaborators of the migration spied"
 
       context "when the source has a usable header and the model exists" do
         let(:source_io) { csv_io("Mail,Age\na@example.com,3\n") }
@@ -224,16 +224,16 @@ RSpec.describe Pipeforge::Engine do
   end
 
   describe "#analyze_headers" do
-    subject(:header_analysis) { engine.analyze_headers }
+    subject(:header_analysis) { migration.analyze_headers }
 
-    include_context "with the real collaborators of the engine spied"
+    include_context "with the real collaborators of the migration spied"
 
-    context "when the engine is built" do
+    context "when the migration is built" do
       let(:source_io) { csv_io("Mail,Age\na@example.com,3\n") }
 
       before { header_analysis }
 
-      it "calls HeaderAnalyzer with the headers and the schema read when the engine was built" do
+      it "calls HeaderAnalyzer with the headers and the schema read when the migration was built" do
         expect(Pipeforge::HeaderAnalyzer).to have_received(:call)
           .with(source_headers: %w[Mail Age], target_schema: equal(target_schemas.first))
       end
@@ -258,9 +258,9 @@ RSpec.describe Pipeforge::Engine do
   end
 
   describe "#analyze_column_values" do
-    subject(:value_analysis) { engine.analyze_column_values(mapped_columns: mapped_columns) }
+    subject(:value_analysis) { migration.analyze_column_values(mapped_columns: mapped_columns) }
 
-    include_context "with the real collaborators of the engine spied"
+    include_context "with the real collaborators of the migration spied"
 
     context "when the mapped columns fit the file and the table" do
       let(:source_io) { csv_io("Mail,Age\na@example.com,3\n") }
@@ -323,15 +323,15 @@ RSpec.describe Pipeforge::Engine do
       let(:mapped_columns) { {email: {source_column_name: "Mail"}} }
 
       before do
-        engine.analyze_column_values(mapped_columns: mapped_columns)
-        engine.analyze_column_values(mapped_columns: mapped_columns)
+        migration.analyze_column_values(mapped_columns: mapped_columns)
+        migration.analyze_column_values(mapped_columns: mapped_columns)
       end
 
-      it "builds the target only when the engine is built" do
+      it "builds the target only when the migration is built" do
         expect(Pipeforge::ActiveRecordTarget).to have_received(:new).once
       end
 
-      it "reads the schema only when the engine is built" do
+      it "reads the schema only when the migration is built" do
         expect(targets.first).to have_received(:schema).once
       end
     end
@@ -349,9 +349,9 @@ RSpec.describe Pipeforge::Engine do
 
   describe "#run" do
     describe "mode, offset and chunk_size" do
-      subject(:run_result) { engine.run(mapped_columns: {email: {source_column_name: "Mail"}}, **run_arguments) }
+      subject(:run_result) { migration.run(mapped_columns: {email: {source_column_name: "Mail"}}, **run_arguments) }
 
-      let(:engine) { described_class.new(source_io: csv_io("Mail\n"), target_model_name: "Contact") }
+      let(:migration) { described_class.new(source_io: csv_io("Mail\n"), target_model_name: "Contact") }
       let(:source_reader) { instance_double(Pipeforge::Source::CsvReader, headers: ["Mail"]) }
       let(:target_schema) { Pipeforge::TargetSchema.new(table_name: "contacts", model_name: "Contact", columns: []) }
       let(:target) { instance_double(Pipeforge::ActiveRecordTarget, schema: target_schema) }
@@ -437,11 +437,11 @@ RSpec.describe Pipeforge::Engine do
     end
 
     describe "collaboration" do
-      include_context "with the real collaborators of the engine spied"
+      include_context "with the real collaborators of the migration spied"
 
       context "when the arguments and the mapped columns are valid and a block is given" do
         subject(:run_result) do
-          engine.run(mode: :dry_run, mapped_columns: mapped_columns, offset: 1, chunk_size: 3) do |chunk_result|
+          migration.run(mode: :dry_run, mapped_columns: mapped_columns, offset: 1, chunk_size: 3) do |chunk_result|
             yielded_chunk_results << chunk_result
           end
         end
@@ -474,7 +474,7 @@ RSpec.describe Pipeforge::Engine do
       end
 
       context "when no block is given" do
-        subject(:run_result) { engine.run(mode: :dry_run, mapped_columns: mapped_columns) }
+        subject(:run_result) { migration.run(mode: :dry_run, mapped_columns: mapped_columns) }
 
         let(:source_io) { csv_io("Mail,Age\na@example.com,3\n") }
         let(:mapped_columns) { {email: {source_column_name: "Mail"}} }
@@ -487,7 +487,7 @@ RSpec.describe Pipeforge::Engine do
       end
 
       context "when mode is :commit" do
-        subject(:run_result) { engine.run(mode: :commit, mapped_columns: mapped_columns) }
+        subject(:run_result) { migration.run(mode: :commit, mapped_columns: mapped_columns) }
 
         let(:source_io) { csv_io("Mail,Age\na@example.com,3\n") }
         let(:mapped_columns) { {email: {source_column_name: "Mail"}} }
@@ -504,7 +504,7 @@ RSpec.describe Pipeforge::Engine do
       end
 
       context "when a mapped source column is not in the file" do
-        subject(:run_result) { engine.run(mode: :dry_run, mapped_columns: mapped_columns) }
+        subject(:run_result) { migration.run(mode: :dry_run, mapped_columns: mapped_columns) }
 
         let(:source_io) { csv_io("Mail,Age\na@example.com,3\n") }
         let(:mapped_columns) { {email: {source_column_name: "Email address"}} }
@@ -520,7 +520,7 @@ RSpec.describe Pipeforge::Engine do
       end
 
       context "when a row has more cells than the header" do
-        subject(:run_result) { engine.run(mode: :dry_run, mapped_columns: mapped_columns) }
+        subject(:run_result) { migration.run(mode: :dry_run, mapped_columns: mapped_columns) }
 
         # The header reader parses the first row too, so the long row comes after it.
         let(:source_io) { csv_io("Mail,Age\na@example.com,3\nb@example.com,4,extra\n") }

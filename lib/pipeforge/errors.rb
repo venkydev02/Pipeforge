@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Pipeforge
-  # The base class of every error the engine raises on purpose.
+  # The base class of every error Pipeforge raises on purpose.
   #
   # An error holds +errors+: a list with one entry per mistake. Each entry has a stable +code+
   # (a Symbol that a program can check), a +message+ (the sentence for a person, which may be
@@ -10,7 +10,7 @@ module Pipeforge
   #
   # @example
   #   begin
-  #     engine.analyze_column_values(mapped_columns: mapped_columns)
+  #     migration.analyze_column_values(mapped_columns: mapped_columns)
   #   rescue Pipeforge::InvalidMappedColumnsError => error
   #     error.codes  # => [:mapped_column_not_in_file, :required_column_unmapped]
   #     error.errors # => [{code: :mapped_column_not_in_file, message: "...", target_column_name: "email", source_column_name: "Mail"}, ...]
@@ -49,7 +49,7 @@ module Pipeforge
     end
   end
 
-  # Raised when the mapped columns given to {Engine#analyze_column_values} cannot be used (checked by
+  # Raised when the mapped columns given to {Migration#analyze_column_values} cannot be used (checked by
   # {MappedColumns}) because they do not fit the table or the file. Codes:
   # +target_column_not_in_schema+ (the target column is not a column of the table that can be loaded),
   # +column_missing_source_column+, +mapped_column_not_in_file+ and +required_column_unmapped+ (a required target
@@ -203,9 +203,6 @@ module Pipeforge
       },
       settings_not_name_value_entries: -> {
         "must be made of name: value entries at the top level"
-      },
-      settings_engine_not_sections: -> {
-        "engine must hold sections, each written as a name with entries under it"
       },
       settings_not_valid_yaml: ->(reason:) {
         "not valid YAML: #{reason}"

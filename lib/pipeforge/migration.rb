@@ -9,21 +9,21 @@ require_relative "mapped_columns"
 require_relative "run_processor"
 
 module Pipeforge
-  # The entry point of the engine. It is built for one source file and one target model, and runs
+  # One migration of one source file into one target model, and the entry point of Pipeforge. It runs
   # the stages on them: header analysis ({#analyze_headers}), column values analysis
   # ({#analyze_column_values}) and the run ({#run}). The stages do not depend on each other. Building
-  # the engine reads the header of the source and the schema of the target, once.
+  # a migration reads the header of the source and the schema of the target, once.
   #
   # @example
-  #   engine = Pipeforge::Engine.new(source_io: File.open("data/users.csv"), target_model_name: "User")
-  #   header_analysis = engine.analyze_headers
-  #   value_analysis = engine.analyze_column_values(
+  #   migration = Pipeforge::Migration.new(source_io: File.open("data/users.csv"), target_model_name: "User")
+  #   header_analysis = migration.analyze_headers
+  #   value_analysis = migration.analyze_column_values(
   #     mapped_columns: {email: {source_column_name: "Mail", value_mapping: {"N/A" => nil}}}
   #   )
-  #   totals = engine.run(mode: :dry_run, mapped_columns: {email: {source_column_name: "Mail"}})
+  #   totals = migration.run(mode: :dry_run, mapped_columns: {email: {source_column_name: "Mail"}})
   #
-  # The engine reaches the target through the target class of an adapter, installed ({.install_target})
-  # when the gem is required; the engine builds one target from it for its target model. The core
+  # A migration reaches the target through the target class of an adapter, installed ({.install_target})
+  # when the gem is required; each migration builds one target from it for its target model. The core
   # names no database library. A target answers +schema+ (the {TargetSchema} of the model's table),
   # +cast_value(column_name:, value:)+ (a {CastResult}: whether the model can cast a value and what it
   # would load, in Ruby and in JSON types), +build_record(attributes:)+ (the target's record of one
@@ -32,13 +32,13 @@ module Pipeforge
   # rolled back when the block ends if +rollback_at_end+ is true). A record answers +valid?+,
   # +errors+ (a Hash, target column name => its {ErrorCatalog::ColumnError}), +add_error(error:)+, +attributes+,
   # +json_attributes+ and +load+ (see {RunProcessor::ChunkProcessor}).
-  class Engine
+  class Migration
     # The values +mode+ of {#run} can have.
     RUN_MODES = %i[dry_run run].freeze
 
     class << self
-      # Gives the engine the target class of an adapter. The gem calls it once, when it is required, with the
-      # class of the adapter the settings name. Every engine builds its own target from this class, for one
+      # Gives the migrations the target class of an adapter. The gem calls it once, when it is required, with the
+      # class of the adapter the settings name. Every migration builds its own target from this class, for one
       # target model, so the class keeps no state of its own. The last class installed is used.
       #
       # @api private
@@ -60,7 +60,7 @@ module Pipeforge
     # @param target_model_name [String] the name of the model the data will be loaded through,
     #   for example +"User"+
     #
-    # @raise [ArgumentError] the source is missing a method the engine needs (+read+, +rewind+ or +seek+)
+    # @raise [ArgumentError] the source is missing a method a migration needs (+read+, +rewind+ or +seek+)
     # @raise [Source::Error] the source has no header row, or a header cell is blank or a name appears twice; or the
     #   first data row, which is read with the header, cannot be parsed or has more cells than the header
     # @raise [TargetSchemaError] the table or its model cannot be found

@@ -27,7 +27,7 @@ module ConsumerProgramHelper
 
   # @param program_name [String] a file of spec/end_to_end/programs, without ".rb"
   # @param files [Hash{String => String}] path relative to the project directory => content, for
-  #   example "config/pipeforge.yml" => "engine:\n  execution:\n    chunk_size: 10\n"
+  #   example "config/pipeforge.yml" => "execution:\n  chunk_size: 10\n"
   # @param gem_home [String, nil] the folder the built gem was installed into (see {#install_built_gem});
   #   nil runs the program on the repository's lib
   # @return [ConsumerProgramRun]
