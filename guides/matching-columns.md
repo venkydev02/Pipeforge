@@ -29,18 +29,43 @@ Pipeforge looks for the model among the classes already loaded and loads none it
 
 ## What you get back
 
-```ruby
-header_analysis = migration.analyze_headers
+`header_analysis` is a `Pipeforge::HeaderAnalyzer::Result`:
+
+```text
+HeaderAnalyzer::Result
+├── target_table_name                String, for example "employees"
+├── model_name                       String, for example "Employee"
+├── matches                          Array of Hash, in table order
+│   ├── target_column_name           String
+│   ├── source_column_name           String
+│   ├── score                        Float, from 0 to 100
+│   ├── tied_source_column_names     Array of String, empty when nothing tied
+│   └── metadata                     the target column, see below
+├── unmatched_source_column_names    Array of String, in file order
+└── unmatched_target_columns         Array of Hash, in table order
+    ├── target_column_name           String
+    └── metadata                     the target column, see below
 ```
 
-| Field | What it holds |
-|---|---|
-| `target_table_name`, `model_name` | the table and the model that were read |
-| `matches` | one Hash for each matched target column, in table order |
-| `unmatched_source_column_names` | file columns that matched nothing, in file order |
-| `unmatched_target_columns` | table columns with no match, in table order |
+The metadata of one target column, here `department_id`:
 
-A match holds `target_column_name`, `source_column_name`, `score`, `tied_source_column_names` and `metadata`. An unmatched target column holds `target_column_name` and `metadata`.
+```text
+metadata
+├── type            "integer"
+├── sql_type        "bigint"
+├── limit           8                  bytes of an integer; significand bits of a float; nil for text
+├── is_signed       true               false for an unsigned integer; nil for other types
+├── max_length      nil                only for a text column
+├── precision       nil                only for a decimal column
+├── scale           nil                only for a decimal column
+├── default         nil
+├── enum_labels     nil                or the labels, for example ["active", "on_leave", "inactive"]
+├── required        false
+├── foreign_key     {association_name: "department", parent_table_name: "departments"}, or nil
+└── polymorphic     nil, or {association_name: "commentable", role: "id"} (or role "type")
+```
+
+`header_analysis.to_h` gives the same data as plain Hashes, Arrays and text, ready for JSON.
 
 `metadata` describes the target column: `type`, `sql_type`, `limit`, `is_signed`, `max_length`, `precision`, `scale`, `default`, `enum_labels`, `required`, `foreign_key` (the association and the parent table) and `polymorphic` (the association and whether the column is its id or its type).
 

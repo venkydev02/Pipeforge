@@ -28,27 +28,37 @@ A wrong `mode`, `offset` or `chunk_size` raises one `ArgumentError` that names e
 
 ## What you get back
 
-The block receives each chunk's result as soon as the chunk is done:
+`run` returns a `Pipeforge::RunProcessor::RunResult`. The block receives a `ChunkResult` for each chunk, as soon as the chunk is done:
 
-| Field of a chunk result | Meaning |
-|---|---|
-| `first_row_number`, `last_row_number` | the rows of the chunk |
-| `processed_rows_count`, `valid_rows_count`, `failed_rows_count` | how many were processed, loaded and failed |
-| `failed_rows` | one failed row for each row that was not loaded |
+```text
+RunResult (returned by run)
+├── processed_rows_count     Integer
+├── valid_rows_count         Integer, the rows loaded
+└── failed_rows_count        Integer
 
-`run` returns the totals: `processed_rows_count`, `valid_rows_count` and `failed_rows_count`.
+ChunkResult (given to the block)
+├── first_row_number         Integer, the first data row of the chunk
+├── last_row_number          Integer, the last data row of the chunk
+├── processed_rows_count     Integer
+├── valid_rows_count         Integer
+├── failed_rows_count        Integer
+└── failed_rows              Array of FailedRow, in file order
+    ├── row_number           Integer
+    ├── attributes           Hash: column name => value, after casting and callbacks;
+    │                        every column of the record, also those you did not map
+    └── errors               Array of ColumnError, at most one for each column
+        ├── origin               Symbol: :schema, :model or :database
+        ├── code                 Symbol, for example :value_too_long
+        ├── kind                 Symbol, or nil
+        ├── target_column_name   String, or nil for the row as a whole and for a database error
+        ├── message              String, for a person; its wording can change
+        ├── details              Hash of facts, for example {length: 34, max_length: 20}
+        └── value                the value that failed, or nil
+```
+
+Ruby holds `origin`, `code` and `kind` as Symbols. `to_h` keeps the Symbols, and JSON turns them into text. `failed_row.to_h` is what you store.
 
 A row number counts data rows from the start of the file, the first one being 1. The header, blank lines and rows with only empty cells are not counted, so it can differ from the line number.
-
-A failed row holds:
-
-| Field | Meaning |
-|---|---|
-| `row_number` | which row |
-| `attributes` | what the model record held, after casting and your callbacks; not the raw line |
-| `errors` | the mistakes, at most one for each column |
-
-Chunk results, failed rows, errors and the totals all turn into plain data with `to_h`.
 
 ## What the step promises
 

@@ -29,31 +29,33 @@ analysis = migration.analyze_column_values(mapped_columns: mapped_columns)
 
 ## What you get back
 
-`analysis.row_count` is the number of data rows. Blank lines and rows with only empty cells are not rows.
+`analysis` is a `Pipeforge::ColumnValueAnalyzer::Result`:
 
-`analysis.column_summaries` has one summary for each mapped column, keyed by the target column name as a String:
+```text
+ColumnValueAnalyzer::Result
+├── row_count                   Integer, the data rows read
+└── column_summaries            Hash, keyed by the target column name as a String
+    └── one ColumnSummary per mapped column
+        ├── source_column_name      String
+        ├── position                Integer, starting at 1
+        ├── empty                   Integer, the empty cells
+        ├── value_mapping           Hash, the mapping that was applied
+        └── distinct_values
+            ├── compatible              Array of CompatibleValue, most frequent first
+            │   ├── value                 the text in the file
+            │   ├── count                 how often it appears
+            │   ├── mapping_applied       whether your mapping had an entry for it
+            │   ├── mapped_value          what would be loaded
+            │   └── casted_to             what the model makes of mapped_value; nil for the JSON null
+            ├── incompatible            Array of IncompatibleValue, most frequent first
+            │   └── the same fields as a CompatibleValue, and also
+            │       ├── casted_to         nil when the type cannot read the value
+            │       └── reason            Symbol, one of the codes below
+            ├── compatible_count        Integer, the sum of the counts of compatible
+            └── incompatible_count      Integer, the sum of the counts of incompatible
+```
 
-| Field | What it holds |
-|---|---|
-| `source_column_name`, `position` | the file column, and its place in the header, starting at 1 |
-| `empty` | how many values are empty |
-| `distinct_values.compatible` | distinct texts the column accepts, most frequent first |
-| `distinct_values.incompatible` | distinct texts it does not accept, most frequent first |
-| `distinct_values.compatible_count`, `incompatible_count` | how many rows each list stands for |
-| `value_mapping` | the mapping that was applied |
-
-Each listed value holds:
-
-| Field | What it holds |
-|---|---|
-| `value` | the text of the file |
-| `count` | how often it appears |
-| `mapping_applied` | whether your mapping had an entry for this text |
-| `mapped_value` | what would be loaded: your mapping's answer, or the text itself |
-| `casted_to` | what the model turns `mapped_value` into |
-| `reason` | for incompatible values only: why |
-
-`analysis.to_h` gives all of it as plain data.
+`analysis.to_h` gives the same data as plain Hashes, Arrays and text, ready for JSON. The `reason` codes are:
 
 | `reason` | Meaning |
 |---|---|
