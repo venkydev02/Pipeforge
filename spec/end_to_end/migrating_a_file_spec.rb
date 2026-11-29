@@ -5,7 +5,7 @@ RSpec.describe "A user's program moving employees from an old HR export" do
   context "when pipeforge.yml sets execution.chunk_size to 3 and run gets no chunk_size" do
     before(:context) do
       @report = run_consumer_program(
-        program_name: "chunked_dry_run", files: {"config/pipeforge.yml" => "engine:\n  execution:\n    chunk_size: 3\n"}
+        program_name: "chunked_dry_run", files: {"config/pipeforge.yml" => "execution:\n  chunk_size: 3\n"}
       ).report
     end
 

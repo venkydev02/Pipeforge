@@ -7,7 +7,7 @@ RSpec.describe "A user's program requiring the installed gem" do
   subject(:program_run) { run_consumer_program(program_name: "loading", files: project_files, gem_home: @gem_home) }
 
   context "when config/pipeforge.yml is valid" do
-    let(:project_files) { {"config/pipeforge.yml" => "engine:\n  execution:\n    chunk_size: 10\n"} }
+    let(:project_files) { {"config/pipeforge.yml" => "execution:\n  chunk_size: 10\n"} }
 
     it "ends without an error" do
       expect(program_run).to be_success, program_run.stderr
@@ -27,7 +27,7 @@ RSpec.describe "A user's program requiring the installed gem" do
   end
 
   context "when config/pipeforge.yml is not valid YAML" do
-    let(:project_files) { {"config/pipeforge.yml" => "engine: [unclosed\n"} }
+    let(:project_files) { {"config/pipeforge.yml" => "execution: [unclosed\n"} }
 
     it "ends with an error" do
       expect(program_run).not_to be_success

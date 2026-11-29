@@ -565,3 +565,13 @@
   * The application lists the library itself; a Rails application has it.
   * **Open:** whether the name `pipeforge` is free on RubyGems, and whether other gems may add adapters.
 
+### ADR-36: The Entry Point Is `Pipeforge::Migration`, and the Settings Sections Are at the Top of the File
+
+* **Status:** Accepted (2026-11-28). Amends the name `Engine` in the earlier decisions, which keep it as written, and the `engine:` key of the settings file.
+* **Context:** The product is a library that its user drives step by step, with a review between the steps, not an engine that runs by itself; in Rails, "engine" also means a mounted application. Nothing is released yet, so a rename breaks no user.
+* **Decision:**
+  1. **`Pipeforge::Engine` is renamed to `Pipeforge::Migration`.** One object is one migration of one source into one target model.
+  2. **`config/pipeforge.yml` has no `engine:` key.** Its sections (`execution`, `recommendation`, `target`) are its top-level entries, and an entry that is not a known section is a mistake in the file.
+* **Consequences:**
+  * Pipeforge is described as a relational data migration library.
+  * "Migration" in a Rails application usually means a change of the database schema. The class is under the `Pipeforge` module, so the code does not clash; the documents say which they mean.

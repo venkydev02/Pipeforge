@@ -6,19 +6,19 @@ require "stringio"
 # so a spec only states the text it needs.
 #
 #   let(:source_io) { csv_io("A,B\n1,2\n") }
-#   let(:path) { yaml_file("engine:\n  execution:\n    chunk_size: 10\n") }
+#   let(:path) { yaml_file("execution:\n  chunk_size: 10\n") }
 module TempFileHelper
   # An in-memory source with the same methods as a file (read, rewind, seek).
   def csv_io(text)
     StringIO.new(text)
   end
 
-  # The same source, wrapped as the engine wraps the IO it is given.
+  # The same source, wrapped as a migration wraps the IO it is given.
   def reusable_csv_io(text)
     Pipeforge::Source::ReusableIO.new(io: csv_io(text))
   end
 
-  # The reader of that source, as the engine builds it.
+  # The reader of that source, as a migration builds it.
   def csv_reader(text)
     Pipeforge::Source::CsvReader.new(source_io: reusable_csv_io(text))
   end

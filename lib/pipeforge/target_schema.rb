@@ -9,7 +9,7 @@ module Pipeforge
   #   schema.columns.map(&:name)  # => ["id", "email", "company_id"]
   TargetSchema = Data.define(:table_name, :model_name, :columns)
 
-  # One column of the target table that can be given a source column. A column the engine would
+  # One column of the target table that can be given a source column. A column Pipeforge would
   # never load into (the primary key, an ignored column, a generated column) is not in the
   # schema at all; the adapter leaves it out.
   #   type                the type name the column values stage checks against (integer, string, ...)

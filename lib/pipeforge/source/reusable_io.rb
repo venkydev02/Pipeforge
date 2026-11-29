@@ -2,8 +2,8 @@
 
 module Pipeforge
   module Source
-    # The source of the engine: the IO the consumer gave, wrapped so it can be read again and
-    # again. The engine builds one when it is created, and every part that reads the source
+    # The source of a migration: the IO the consumer gave, wrapped so it can be read again and
+    # again. A migration builds one when it is created, and every part that reads the source
     # works with it.
     #
     # smarter_csv closes the file it reads when it finishes, so without this wrapper the
@@ -20,7 +20,7 @@ module Pipeforge
       REQUIRED_METHODS = %i[read rewind seek].freeze
 
       # @param io [IO] the source to read through, for example +File.open("data/users.csv")+
-      # @raise [ArgumentError] the IO lacks a method the engine needs; every missing method is named in
+      # @raise [ArgumentError] the IO lacks a method a migration needs; every missing method is named in
       #   the message
       def initialize(io:)
         reject_missing_methods(io: io)

@@ -5,7 +5,7 @@ require "smarter_csv"
 module Pipeforge
   module Source
     # The CSV source reader. It reads a CSV file in chunks of raw rows, using smarter_csv, and
-    # gives the core the source interface: +headers+ and +each_chunk+. The engine
+    # gives the core the source interface: +headers+ and +each_chunk+. The migration
     # builds one for its source, and every stage (header analysis, column values analysis, run) reads the
     # file through it.
     #

@@ -18,8 +18,8 @@ RSpec.describe Pipeforge::Configuration do
       described_class.target
     end
 
-    def engine_file(engine)
-      {"engine" => engine}.to_yaml
+    def settings_yaml(sections)
+      sections.to_yaml
     end
 
     def file_message(*error_messages)
@@ -32,7 +32,7 @@ RSpec.describe Pipeforge::Configuration do
 
     context "when the settings file has every known setting" do
       let(:settings_file) do
-        engine_file(
+        settings_yaml(
           "execution" => {"chunk_size" => 300},
           "recommendation" => {"inclusion_threshold" => 70, "reorder_penalty" => 25}
         )
@@ -69,25 +69,9 @@ RSpec.describe Pipeforge::Configuration do
         end
       end
 
-      context "when the settings file has no engine section" do
-        let(:settings_file) { {"version" => "1.0"}.to_yaml }
-
-        it "keeps the defaults" do
-          expect(kept_settings).to eq(defaults)
-        end
-      end
-
-      context "when engine has nothing under it" do
-        let(:settings_file) { engine_file(nil) }
-
-        it "keeps the defaults" do
-          expect(kept_settings).to eq(defaults)
-        end
-      end
-
       context "when execution has nothing under it" do
         let(:settings_file) do
-          engine_file("execution" => nil, "recommendation" => {"reorder_penalty" => 20})
+          settings_yaml("execution" => nil, "recommendation" => {"reorder_penalty" => 20})
         end
 
         it "keeps the default of execution and the recommendation of the file" do
@@ -98,21 +82,8 @@ RSpec.describe Pipeforge::Configuration do
         end
       end
 
-      context "when the settings file has a top-level key other than engine" do
-        let(:settings_file) do
-          {"version" => "1.0", "engine" => {"execution" => {"chunk_size" => 40}}}.to_yaml
-        end
-
-        it "ignores that key" do
-          expect(kept_settings).to eq(
-            execution: described_class::ExecutionSettings.new(chunk_size: 40),
-            recommendation: default_recommendation
-          )
-        end
-      end
-
       context "when only execution.chunk_size is given" do
-        let(:settings_file) { engine_file("execution" => {"chunk_size" => 40}) }
+        let(:settings_file) { settings_yaml("execution" => {"chunk_size" => 40}) }
 
         it "reads it and keeps the defaults of recommendation" do
           expect(kept_settings).to eq(
@@ -123,7 +94,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when only recommendation.inclusion_threshold is given" do
-        let(:settings_file) { engine_file("recommendation" => {"inclusion_threshold" => 80}) }
+        let(:settings_file) { settings_yaml("recommendation" => {"inclusion_threshold" => 80}) }
 
         it "reads it and keeps the default of reorder_penalty" do
           expect(kept_settings).to eq(
@@ -136,7 +107,7 @@ RSpec.describe Pipeforge::Configuration do
 
     describe "values on the boundary" do
       context "when execution.chunk_size is 1" do
-        let(:settings_file) { engine_file("execution" => {"chunk_size" => 1}) }
+        let(:settings_file) { settings_yaml("execution" => {"chunk_size" => 1}) }
 
         it "accepts it" do
           expect(kept_settings[:execution]).to eq(described_class::ExecutionSettings.new(chunk_size: 1))
@@ -144,7 +115,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when recommendation.inclusion_threshold is 1" do
-        let(:settings_file) { engine_file("recommendation" => {"inclusion_threshold" => 1}) }
+        let(:settings_file) { settings_yaml("recommendation" => {"inclusion_threshold" => 1}) }
 
         it "accepts it" do
           expect(kept_settings[:recommendation]).to eq(
@@ -154,7 +125,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when recommendation.reorder_penalty is 0" do
-        let(:settings_file) { engine_file("recommendation" => {"reorder_penalty" => 0}) }
+        let(:settings_file) { settings_yaml("recommendation" => {"reorder_penalty" => 0}) }
 
         it "accepts it" do
           expect(kept_settings[:recommendation]).to eq(
@@ -164,7 +135,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when recommendation.reorder_penalty is 100" do
-        let(:settings_file) { engine_file("recommendation" => {"reorder_penalty" => 100}) }
+        let(:settings_file) { settings_yaml("recommendation" => {"reorder_penalty" => 100}) }
 
         it "accepts it" do
           expect(kept_settings[:recommendation]).to eq(
@@ -176,7 +147,7 @@ RSpec.describe Pipeforge::Configuration do
 
     describe "target.adapter" do
       context "when target.adapter is activerecord" do
-        let(:settings_file) { engine_file("target" => {"adapter" => "activerecord"}) }
+        let(:settings_file) { settings_yaml("target" => {"adapter" => "activerecord"}) }
 
         it "accepts it" do
           expect(kept_target.adapter).to eq("activerecord")
@@ -184,7 +155,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when target.adapter is the name of a second adapter of the registry" do
-        let(:settings_file) { engine_file("target" => {"adapter" => "spec_adapter"}) }
+        let(:settings_file) { settings_yaml("target" => {"adapter" => "spec_adapter"}) }
 
         before { add_spec_adapter }
 
@@ -196,7 +167,7 @@ RSpec.describe Pipeforge::Configuration do
 
     describe "a value that is refused" do
       context "when execution.chunk_size is text" do
-        let(:settings_file) { engine_file("execution" => {"chunk_size" => "5"}) }
+        let(:settings_file) { settings_yaml("execution" => {"chunk_size" => "5"}) }
 
         it "raises ArgumentError naming the setting and the value" do
           expect { loading }.to raise_error(
@@ -206,7 +177,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when recommendation.inclusion_threshold is 0" do
-        let(:settings_file) { engine_file("recommendation" => {"inclusion_threshold" => 0}) }
+        let(:settings_file) { settings_yaml("recommendation" => {"inclusion_threshold" => 0}) }
 
         it "raises ArgumentError naming the setting and the value" do
           expect { loading }.to raise_error(
@@ -216,7 +187,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when recommendation.reorder_penalty is 101" do
-        let(:settings_file) { engine_file("recommendation" => {"reorder_penalty" => 101}) }
+        let(:settings_file) { settings_yaml("recommendation" => {"reorder_penalty" => 101}) }
 
         it "raises ArgumentError naming the setting and the value" do
           expect { loading }.to raise_error(
@@ -226,7 +197,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when recommendation.reorder_penalty is negative" do
-        let(:settings_file) { engine_file("recommendation" => {"reorder_penalty" => -1}) }
+        let(:settings_file) { settings_yaml("recommendation" => {"reorder_penalty" => -1}) }
 
         it "raises ArgumentError naming the setting and the value" do
           expect { loading }.to raise_error(
@@ -236,7 +207,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when recommendation.reorder_penalty is a decimal" do
-        let(:settings_file) { engine_file("recommendation" => {"reorder_penalty" => 5.5}) }
+        let(:settings_file) { settings_yaml("recommendation" => {"reorder_penalty" => 5.5}) }
 
         it "raises ArgumentError naming the setting and the value" do
           expect { loading }.to raise_error(
@@ -246,7 +217,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when recommendation.reorder_penalty is text" do
-        let(:settings_file) { engine_file("recommendation" => {"reorder_penalty" => "10"}) }
+        let(:settings_file) { settings_yaml("recommendation" => {"reorder_penalty" => "10"}) }
 
         it "raises ArgumentError naming the setting and the value" do
           expect { loading }.to raise_error(
@@ -258,7 +229,7 @@ RSpec.describe Pipeforge::Configuration do
 
     describe "an adapter that is refused" do
       context "when target.adapter is sequel, which is not registered" do
-        let(:settings_file) { engine_file("target" => {"adapter" => "sequel"}) }
+        let(:settings_file) { settings_yaml("target" => {"adapter" => "sequel"}) }
 
         it "raises ArgumentError naming the setting, the value and the adapters" do
           expect { loading }.to raise_error(
@@ -273,7 +244,7 @@ RSpec.describe Pipeforge::Configuration do
 
     describe "a settings file that cannot be used" do
       context "when the file is not valid YAML" do
-        let(:settings_file) { "engine: [unclosed" }
+        let(:settings_file) { "execution: [unclosed" }
 
         it "raises ArgumentError saying the file is not valid YAML" do
           expect { loading }.to raise_error(ArgumentError, file_message_start(:settings_not_valid_yaml, reason: ""))
@@ -281,7 +252,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when the file has a YAML tag that is not allowed" do
-        let(:settings_file) { "engine: !ruby/object:Object {}\n" }
+        let(:settings_file) { "migration: !ruby/object:Object {}\n" }
 
         it "raises ArgumentError saying the file is not valid YAML" do
           expect { loading }.to raise_error(ArgumentError, file_message_start(:settings_not_valid_yaml, reason: ""))
@@ -297,21 +268,11 @@ RSpec.describe Pipeforge::Configuration do
           )
         end
       end
-
-      context "when engine is a list" do
-        let(:settings_file) { engine_file(%w[execution recommendation]) }
-
-        it "raises ArgumentError saying engine must hold sections" do
-          expect { loading }.to raise_error(
-            ArgumentError, file_message(argument_message(:settings_engine_not_sections))
-          )
-        end
-      end
     end
 
     describe "a section or a setting that is not known" do
-      context "when engine has a section it does not know" do
-        let(:settings_file) { engine_file("source" => {"limit" => 3}) }
+      context "when the file has a section that is not known" do
+        let(:settings_file) { settings_yaml("source" => {"limit" => 3}) }
 
         it "raises ArgumentError naming the section" do
           expect { loading }.to raise_error(
@@ -321,7 +282,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when execution has a setting it does not know" do
-        let(:settings_file) { engine_file("execution" => {"batch_size" => 3}) }
+        let(:settings_file) { settings_yaml("execution" => {"batch_size" => 3}) }
 
         it "raises ArgumentError naming the setting and the section" do
           expect { loading }.to raise_error(
@@ -332,7 +293,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when target has a setting it does not know" do
-        let(:settings_file) { engine_file("target" => {"database" => "contacts"}) }
+        let(:settings_file) { settings_yaml("target" => {"database" => "contacts"}) }
 
         it "raises ArgumentError naming the setting and the section" do
           expect { loading }.to raise_error(
@@ -343,7 +304,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when execution is a number" do
-        let(:settings_file) { engine_file("execution" => 5) }
+        let(:settings_file) { settings_yaml("execution" => 5) }
 
         it "raises ArgumentError saying the section must hold settings" do
           expect { loading }.to raise_error(
@@ -356,7 +317,7 @@ RSpec.describe Pipeforge::Configuration do
     describe "several mistakes" do
       context "when execution.chunk_size is 0, execution has an unknown setting and there is an unknown section" do
         let(:settings_file) do
-          engine_file("source" => {}, "execution" => {"chunk_size" => 0, "batch_size" => 3})
+          settings_yaml("source" => {}, "execution" => {"chunk_size" => 0, "batch_size" => 3})
         end
 
         it "raises one ArgumentError that lists each mistake on its own line, in the order found" do
@@ -373,7 +334,7 @@ RSpec.describe Pipeforge::Configuration do
 
       context "when execution.chunk_size and recommendation.reorder_penalty are both wrong" do
         let(:settings_file) do
-          engine_file("execution" => {"chunk_size" => 0}, "recommendation" => {"reorder_penalty" => 101})
+          settings_yaml("execution" => {"chunk_size" => 0}, "recommendation" => {"reorder_penalty" => 101})
         end
 
         it "reports both" do
@@ -389,7 +350,7 @@ RSpec.describe Pipeforge::Configuration do
 
       context "when execution is a number and recommendation.reorder_penalty is wrong" do
         let(:settings_file) do
-          engine_file("execution" => 5, "recommendation" => {"reorder_penalty" => 101})
+          settings_yaml("execution" => 5, "recommendation" => {"reorder_penalty" => 101})
         end
 
         it "reports the wrong value as well" do
@@ -405,7 +366,7 @@ RSpec.describe Pipeforge::Configuration do
 
       context "when recommendation has an unknown setting and a wrong reorder_penalty" do
         let(:settings_file) do
-          engine_file("recommendation" => {"batch_size" => 3, "reorder_penalty" => 101})
+          settings_yaml("recommendation" => {"batch_size" => 3, "reorder_penalty" => 101})
         end
 
         it "reports both" do
@@ -421,7 +382,7 @@ RSpec.describe Pipeforge::Configuration do
 
       context "when target.adapter and execution.chunk_size are both wrong" do
         let(:settings_file) do
-          engine_file("target" => {"adapter" => "sequel"}, "execution" => {"chunk_size" => 0})
+          settings_yaml("target" => {"adapter" => "sequel"}, "execution" => {"chunk_size" => 0})
         end
 
         it "reports both, execution.chunk_size first" do
@@ -438,7 +399,7 @@ RSpec.describe Pipeforge::Configuration do
 
     describe "settings kept from an earlier load" do
       context "when a load fails after a good load" do
-        let(:settings_file) { engine_file("execution" => {"chunk_size" => 0}) }
+        let(:settings_file) { settings_yaml("execution" => {"chunk_size" => 0}) }
 
         before do
           use_settings(execution: {chunk_size: 7}, recommendation: {reorder_penalty: 30})
@@ -454,7 +415,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when a load fails after a good load whose target.adapter is spec_adapter" do
-        let(:settings_file) { engine_file("execution" => {"chunk_size" => 0}) }
+        let(:settings_file) { settings_yaml("execution" => {"chunk_size" => 0}) }
 
         before do
           add_spec_adapter
@@ -468,7 +429,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when a second good load has other values" do
-        let(:settings_file) { engine_file("execution" => {"chunk_size" => 9}) }
+        let(:settings_file) { settings_yaml("execution" => {"chunk_size" => 9}) }
 
         before do
           use_settings(execution: {chunk_size: 7}, recommendation: {reorder_penalty: 30})
@@ -489,7 +450,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when execution.chunk_size is 5" do
-        let(:settings_file) { engine_file("execution" => {"chunk_size" => 5}) }
+        let(:settings_file) { settings_yaml("execution" => {"chunk_size" => 5}) }
 
         it "asks Utilities.positive_whole_number? with value 5 and keeps the setting" do
           expect(kept_settings[:execution]).to eq(described_class::ExecutionSettings.new(chunk_size: 5))
@@ -498,7 +459,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when recommendation.inclusion_threshold is 7" do
-        let(:settings_file) { engine_file("recommendation" => {"inclusion_threshold" => 7}) }
+        let(:settings_file) { settings_yaml("recommendation" => {"inclusion_threshold" => 7}) }
 
         it "asks Utilities.positive_whole_number? with value 7 and keeps the setting" do
           expect(kept_settings[:recommendation]).to eq(
@@ -509,7 +470,7 @@ RSpec.describe Pipeforge::Configuration do
       end
 
       context "when target.adapter is activerecord" do
-        let(:settings_file) { engine_file("target" => {"adapter" => "activerecord"}) }
+        let(:settings_file) { settings_yaml("target" => {"adapter" => "activerecord"}) }
 
         before do
           allow(Pipeforge::AdapterRegistry).to receive(:names).and_call_original

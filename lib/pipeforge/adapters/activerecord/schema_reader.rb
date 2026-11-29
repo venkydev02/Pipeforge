@@ -6,7 +6,7 @@ module Pipeforge
   #
   # Only the columns that can be given a source column are in the schema. The primary key (filled
   # by the database), the columns the model ignores, the generated columns and the array columns
-  # are left out, so the rest of the engine never hears of them.
+  # are left out, so the rest of Pipeforge never hears of them.
   #
   # @example
   #   schema = Pipeforge::ActiveRecordSchemaReader.new(

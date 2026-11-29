@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Pipeforge
-  # One of the consumer's mapped columns (an entry of the +mapped_columns+ Hash) after the engine has checked it and
+  # One of the consumer's mapped columns (an entry of the +mapped_columns+ Hash) after the migration has checked it and
   # looked up its target column in the schema. The column values stage takes these and not the consumer's Hash: they
   # say which source column feeds a target column, how the values of the file are changed on the way, and the column
   # of the target table it fills. {MappedColumns} makes them from the consumer's Hash.

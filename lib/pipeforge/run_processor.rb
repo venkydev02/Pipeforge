@@ -28,7 +28,7 @@ module Pipeforge
       # @param chunk_size [Integer] rows read, processed and yielded at a time
       # @param mode [Symbol] +:dry_run+ or +:run+
       # @param target [#build_record, #preload_parents, #transaction] the target of the target model
-      #   (see {Engine})
+      #   (see {Migration})
       # @yieldparam chunk_result [ChunkResult] the outcome of one chunk
       # @return [RunResult]
       def call(source_reader:, resolved_mapped_columns:, offset:, chunk_size:, mode:, target:, &on_chunk)

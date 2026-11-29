@@ -18,7 +18,7 @@ module Pipeforge
   #   )
   #   checked_mapping.resolved_mapped_columns! # => {"email" => #<data ResolvedMappedColumn ...>}
   class MappedColumns
-    # The keys of an entry that the engine reads.
+    # The keys of an entry that Pipeforge reads.
     ENTRY_KEYS = %i[source_column_name value_mapping].freeze
     ENTRY_KEYS_TEXT = ENTRY_KEYS.map(&:inspect).join(" and ").freeze
 

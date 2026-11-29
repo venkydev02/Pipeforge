@@ -71,8 +71,8 @@ STATUS_MAPPING = {"Working" => "active", "On Leave" => "on_leave", "Left" => "in
 # The old system writes "N/A" where nothing was filled in.
 SALARY_MAPPING = {"N/A" => nil}.freeze
 
-def new_engine
-  Pipeforge::Engine.new(source_io: File.open("employees.csv"), target_model_name: "E2eEmployee")
+def new_migration
+  Pipeforge::Migration.new(source_io: File.open("employees.csv"), target_model_name: "E2eEmployee")
 end
 
 def mapped_columns

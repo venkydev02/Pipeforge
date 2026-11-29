@@ -48,7 +48,7 @@ For a target token `t` and a source token `s`: if the shorter is a **full prefix
 **Considered and not chosen for v1:** suffix matching (would catch `phone` inside `telephone`) and character n-gram / Jaro-Winkler fuzzy scores (catch typos and compounds). Research shows strong systems combine several measures, but fuzzy scores are harder to explain. Prefix-only was chosen for explainability; revisit if real data needs more.
 
 ### D3. Abbreviations and synonyms are configured by the customer
-No built-in abbreviation dictionary. **Status: decided, not built yet; the engine ships without synonyms and aliases.** The customer declares synonyms in `pipeforge.yml` at two levels: global token synonyms (`qty` -> `quantity`) and optional per-target-column aliases (`users.first_name: [fname, given name]`).
+No built-in abbreviation dictionary. **Status: decided, not built yet; Pipeforge ships without synonyms and aliases.** The customer declares synonyms in `pipeforge.yml` at two levels: global token synonyms (`qty` -> `quantity`) and optional per-target-column aliases (`users.first_name: [fname, given name]`).
 
 **Why.** Abbreviations vary by business and data source. The open-source importers surveyed (react-spreadsheet-import `alternateMatches`, tableflow `suggested_mappings`, Dromo aliases) all use alias lists declared by whoever owns the target fields, and no open-source library ships a general column-name synonym dictionary. Research on automatic abbreviation expansion mines large code bases and is neither small nor deterministic enough for this engine.
 **Consequence.** Out of the box `qty` will not match `quantity`. The header result lists the unmatched source and target columns so the customer can see what to add, then calls `analyze_headers` again. One-off cases can be fixed by choosing the source column by hand in `mapped_columns`.
@@ -84,16 +84,16 @@ Which source column is recommended for a target column is decided **only** by th
 ### D7. Every target column is visible in the facts
 The header result shows every target column: either in `matches` (target column, source column, score, `tied_source_column_names` and the metadata of the target column) or in `unmatched_target_columns` (target column and metadata), plus `unmatched_source_column_names`; both are lists in table order (ADR-25).
 
-**Why.** A target column with no recommendation looks as if the engine forgot it. Visibility does not depend on whether a column found a match.
+**Why.** A target column with no recommendation looks as if Pipeforge forgot it. Visibility does not depend on whether a column found a match.
 **Decided (ADR-12 amendment of 2026-10-23):** a pair below the inclusion threshold (`recommendation.inclusion_threshold`, default 55) is not a match, so there are no weak guesses; the columns are listed as unmatched.
 
 ### D8. Acknowledgement flag is required to build (superseded)
 > **Superseded by ADR-14 (item 7) and ADR-17.** There is no build step and no acknowledgement flag; the consumer reviews the stage results and calls `run`. The text below is the record of the earlier decision.
 
-`PlanDraft.state` carries an acknowledgement flag. The Planner emits it as `false`. `MigrationPlanBuilder` accepts a draft **only if the flag is `true`**; if it is missing or `false`, `build` fails with an error (suggested code `ACKNOWLEDGEMENT_MISSING`). The flag is the single source of truth. There is no threshold logic. When to set or reset the flag after edits is the consumer's responsibility; the engine does not reset it automatically.
+`PlanDraft.state` carries an acknowledgement flag. The Planner emits it as `false`. `MigrationPlanBuilder` accepts a draft **only if the flag is `true`**; if it is missing or `false`, `build` fails with an error (suggested code `ACKNOWLEDGEMENT_MISSING`). The flag is the single source of truth. There is no threshold logic. When to set or reset the flag after edits is the consumer's responsibility; Pipeforge does not reset it automatically.
 
 **Why.** Review is the safeguard against weak or wrong recommendations, and a plain required flag is simple and reliable. A conditional gate based on confidence tiers was rejected as more complex and because a lowered inclusion threshold could remove the gate exactly when it is most needed. "No changes" remains valid: the consumer sets the flag without editing anything.
-**Trade-off accepted.** A stale acknowledgement after a later edit is the consumer's responsibility, not the engine's.
+**Trade-off accepted.** A stale acknowledgement after a later edit is the consumer's responsibility, not Pipeforge's.
 
 ### D9. Word order: small fixed penalty for reordering
 Words are paired anywhere (as in D4), but if the matched words appear in a different left-to-right order on the two sides, the match score loses a fixed amount, applied once per pair of columns (10 points by default, `recommendation.reorder_penalty`, a whole number from 0 to 100).

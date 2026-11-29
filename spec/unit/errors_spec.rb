@@ -383,7 +383,6 @@ RSpec.describe "Pipeforge::ArgumentMessages::MESSAGES" do
         value_mapping_not_a_hash
         mapped_column_unknown_key
         settings_not_name_value_entries
-        settings_engine_not_sections
         settings_not_valid_yaml
         settings_section_unknown
         settings_section_not_settings
@@ -616,18 +615,6 @@ RSpec.describe "Pipeforge::ArgumentMessages::MESSAGES" do
     end
   end
 
-  describe ":settings_engine_not_sections" do
-    subject(:message) { messages.fetch(:settings_engine_not_sections).call }
-
-    context "when given no facts" do
-      let(:expected_message) do
-        "engine must hold sections, each written as a name with entries under it"
-      end
-
-      include_examples "a message built from its facts"
-    end
-  end
-
   describe ":settings_not_valid_yaml" do
     subject(:message) { messages.fetch(:settings_not_valid_yaml).call(reason: reason) }
 
@@ -693,13 +680,13 @@ RSpec.describe "Pipeforge::ArgumentMessages::MESSAGES" do
     context "when given a path and three error messages" do
       let(:path) { "config/pipeforge.yml" }
       let(:error_messages) do
-        ["unknown section loadng", "unknown setting chunk_sise in section loading", "section engine must hold settings"]
+        ["unknown section loadng", "unknown setting chunk_sise in section loading", "section target must hold settings"]
       end
       let(:expected_message) do
         "config/pipeforge.yml has 3 errors:\n" \
           "  - unknown section loadng\n" \
           "  - unknown setting chunk_sise in section loading\n" \
-          "  - section engine must hold settings"
+          "  - section target must hold settings"
       end
 
       it "gives the path with the count, then each message on its own line indented with '  - '" do

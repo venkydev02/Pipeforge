@@ -16,13 +16,13 @@ module Pipeforge
   # complete only after the last row, so memory grows with the number of distinct values. The
   # analyzer reads source values only and never touches the target.
   #
-  # The {Engine} is the way in: {Engine#analyze_column_values} checks the mapped columns, makes a
+  # The {Migration} is the way in: {Migration#analyze_column_values} checks the mapped columns, makes a
   # {ResolvedMappedColumn} of each one and then calls this service.
   #
   # @api private
   #
-  # @example through the engine
-  #   result = engine.analyze_column_values(mapped_columns: {email: {source_column_name: "Mail"}})
+  # @example through a migration
+  #   result = migration.analyze_column_values(mapped_columns: {email: {source_column_name: "Mail"}})
   #   result.column_summaries["email"].distinct_values.compatible_count # => 1170
   module ColumnValueAnalyzer
     # The outcome of one analysis.
@@ -52,7 +52,7 @@ module Pipeforge
       # value it maps to, which is what would be loaded, and the mapping comes back in the result.
       #
       # The mapped columns must already be checked against the file header and the target schema
-      # ({MappedColumns}); the {Engine} does that. The position of each source column is read from the
+      # ({MappedColumns}); the {Migration} does that. The position of each source column is read from the
       # header, and a {ColumnLimitsChecker} is built for each target column from its type and limits. A file
       # with no data rows is not an error: its mapped columns come back with zero counts. A source column mapped
       # to several target columns is measured once for each of them. Nothing the caller gave is changed.

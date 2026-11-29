@@ -8,11 +8,11 @@
 
 ## 1. Foundational Principles
 
-The **Relational Data Migration Engine** migrates data from a source file into a relational database. The consumer states *how a migration should behave*; the engine checks the source against the target, measures the values and loads the rows.
+The **Pipeforge relational data migration library** migrates data from a source file into a relational database. The consumer states *how a migration should behave*; Pipeforge checks the source against the target, measures the values and loads the rows.
 
 CSV is the **current MVP source format**. It is not the system identity; other source formats may be added later without changing the stage design.
 
-The engine is split into a **framework-agnostic core** (`lib/pipeforge`) and one **adapter per database library** (`lib/pipeforge/adapters/activerecord` for the MVP). Each adapter is a gem with its own gemspec that carries the core, and the consumer installs only that gem (ADR-23).
+Pipeforge is split into a **framework-agnostic core** (`lib/pipeforge`) and one **adapter per database library** (`lib/pipeforge/adapters/activerecord` for the MVP). One gem carries the core and every adapter, and loads the adapter that the settings name; the application brings that adapter's library (ADR-35).
 
 ### 1.1 Minimal Consumer Effort
 The consumer does not write connections or loaders. They supply a source, name the target table, and set behavior options. The adapter is built in. Custom adapters are an advanced extension point (see `target-access.md`).
@@ -27,10 +27,10 @@ Analysis must never depend on what is already in the target database.
 ### 1.3 Schema Is Structural Truth, Not Business Truth
 The catalog says `users.status` is a `VARCHAR(50)`; it does not say which values are allowed. Allowed values are known only from model metadata (for example an `enum` declaration), never inferred from stored data.
 
-### 1.4 Staged Engine Methods (ADR-14, ADR-17)
+### 1.4 Staged Migration Methods (ADR-14, ADR-17)
 
 ```text
-Engine.new(source_io:, target_model_name:) the source and the target model, given once
+Migration.new(source_io:, target_model_name:) the source and the target model, given once
 analyze_headers                           → HeaderAnalysis      (names only, no values)
 analyze_column_values(mapped_columns:)           → ColumnValueAnalyzer::Result (values, facts, value mappings)
 run(mode:, mapped_columns:, offset:, chunk_size:) { |chunk_result| }
@@ -41,7 +41,7 @@ run(mode:, mapped_columns:, offset:, chunk_size:) { |chunk_result| }
 2. **`analyze_column_values`** takes the mapping the consumer settled (target column => source column) and measures the mapped columns in one pass: empty counts, how many values fit the target type, distinct values, and the consumer's `value_mapping`. Calling it again after an edit shows the facts again.
 3. **`run`** is the one public runtime entry point. It checks its input against the source and the target schema, then loads. `mode: :dry_run` rolls everything back; `mode: :run` commits. The stages are public calls that do not depend on each other's output (ADR-18 amendment of 2026-10-25), so a consumer may call `run` without the other two; its exact inputs (the mapped columns with their value mappings) are settled in the run contract.
 
-There is no separate build step: the consumer already has the header and column values results, which show the plan. Review is the consumer's own step; the engine never prompts and never resets anything.
+There is no separate build step: the consumer already has the header and column values results, which show the plan. Review is the consumer's own step; Pipeforge never prompts and never resets anything.
 
 ### 1.5 Results Are Plain Values
 Each stage returns an immutable value object that can be stored, shown and passed back. Facts are regenerated each time; state (the mapping and the value mappings) is what the consumer edits.
@@ -94,7 +94,7 @@ Source analysis and target schema reading are independent and may run concurrent
 ## 3. Stage Responsibilities
 
 ### 3.1 `analyze_headers`
-* **Input:** the source file and the target table (named by table name), both given to `Engine.new`.
+* **Input:** the source file and the target table (named by table name), both given to `Migration.new`.
 * **Reads:** the source header row only, and the target model's metadata.
 * **Output:** `HeaderAnalysis`: `matches`, a list in table order (target column, source column, score, `tied_source_column_names`, and the metadata of the target column, including its foreign key), `unmatched_source_column_names`, and `unmatched_target_columns` (a list of target column and metadata; ADR-25). A source column is shared by the targets that have the same score for it, and the consumer chooses.
 * **Non-responsibilities:** no values, no data-based ranking, no invented mappings.
@@ -109,11 +109,11 @@ Source analysis and target schema reading are independent and may run concurrent
 * **Input:** `mode`, the mapped columns with their value mappings (the same Hash as `analyze_column_values`; nothing from an earlier stage), and the optional `offset` (rows to skip) and `chunk_size` (rows per chunk; the `execution.chunk_size` setting when not given). A `mode`, `offset` or `chunk_size` that cannot be used stops the call with an `ArgumentError` before anything else happens. A block receives each chunk's result.
 * **Checks first:** every mapped column exists in the source and the target; every required target column is mapped. All errors are reported at once, before any row is read.
 * **Validates and loads, row by row (built):** streams the source in chunks. Each row is mapped (columns and values), then checked on two levels: the model's own validations, asked through the adapter's model record, and the schema checks the core makes from the `TargetSchema` (required, length, range, enum), on the values the model record holds after its validation. The parents a chunk needs are loaded once for the chunk. A mistake found on both levels is reported once. A row that passes is written at once (`load`, in its own transaction, with `save!(validate: false)`), before the next row is checked, so a later row sees the earlier ones. A row the database refuses is a failed row with `origin: :database`, and the run goes on. Later the valid rows will also be loaded in batches (`load_batch`, `insert_all!`), with a failed batch retried row by row.
-* **Output:** the totals (`RunResult`: processed, valid and failed rows) and, for each chunk as it is done, a `ChunkResult` with its failed rows (row number, the transformed values, and each error's origin, column, code and message). The engine writes no file; what to do with the failed rows and the progress is the consumer's.
+* **Output:** the totals (`RunResult`: processed, valid and failed rows) and, for each chunk as it is done, a `ChunkResult` with its failed rows (row number, the transformed values, and each error's origin, column, code and message). Pipeforge writes no file; what to do with the failed rows and the progress is the consumer's.
 * **Dry run:** the same path, inside one outer transaction that is rolled back at the end, each row in a savepoint (`target-access.md` §4). The consumer's block runs inside that transaction, so it must not write to the target database.
 
 ### 3.4 The Consumer Boundary
-The consumer owns: reviewing and editing the stage results, where they are stored, **when** to call each method, the choice of offset slices, and the decision to run during low traffic (the dry run holds locks). The engine never prompts and never becomes a web app. Progress is surfaced through consumer-supplied hooks, not terminal UI.
+The consumer owns: reviewing and editing the stage results, where they are stored, **when** to call each method, the choice of offset slices, and the decision to run during low traffic (the dry run holds locks). Pipeforge never prompts and never becomes a web app. Progress is surfaced through consumer-supplied hooks, not terminal UI.
 
 ---
 
