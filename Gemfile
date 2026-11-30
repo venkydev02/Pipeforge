@@ -8,6 +8,7 @@ gemspec
 
 group :development, :test do
   gem "rspec", "~> 3.13"
+  gem "rake"
   gem "activerecord", ">= 8.0", "< 9" # the library of the ActiveRecord adapter; never part of the gem
   gem "pg", ">= 1.5" # the PostgreSQL driver for the adapter specs; never part of a gem
   gem "standard"
