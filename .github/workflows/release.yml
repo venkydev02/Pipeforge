@@ -1,0 +1,72 @@
+name: Release
+
+# Runs when someone publishes a GitHub Release. The release's tag must be v<version> of pipeforge.gemspec.
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    name: Publish the gem to RubyGems.org
+    runs-on: ubuntu-latest
+    # The job waits here until a reviewer approves the release.
+    environment: release
+
+    permissions:
+      id-token: write # trusted publishing: lets the action prove who it is to RubyGems.org
+      contents: write # rake release checks the tag and needs write access to the repository
+
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pipeforge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+
+      - name: Check that the release tag is the version of the gem
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(bundle exec ruby -e 'require "./lib/pipeforge/version"; print Pipeforge::VERSION')
+          if [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "The release tag $RELEASE_TAG does not match the gem version v$version"
+            exit 1
+          fi
+
+      - name: Lint (StandardRB)
+        run: bundle exec standardrb
+
+      - name: Create the secondary test database
+        run: createdb pipeforge_test_secondary
+
+      - name: Test (RSpec)
+        run: bundle exec rspec
+
+      - name: Publish
+        uses: rubygems/release-gem@v1
+        with:
+          # Needed only for the first push of a new gem; RubyGems gives this number on its pending publisher page.
+          owner: ${{ vars.RUBYGEMS_OWNER_ID }}
