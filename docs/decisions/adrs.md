@@ -1,577 +1,679 @@
-# Architecture Decision Records (ADRs)
+# Pipeforge's decisions, as a story
 
-> **Document Location:** `docs/decisions/adrs.md`  
-> **Status:** ADR-01 through ADR-14. ADR-06 and ADR-08 are superseded by ADR-11. ADR-13 is superseded by ADR-14. ADR-01 and ADR-10 are partially superseded (see each entry; superseded parts are marked inline). Where entries disagree, the later ADR wins.  
-> **Index:** [Master Documentation Index](../../README.md)
+This page tells the 36 architecture decisions (ADRs) of Pipeforge from the first design to the first release. For each
+one it says what led to it, what was decided, and what it led to. Decisions that were later replaced or narrowed are
+still here, because a reader can't see why the design looks the way it does without them.
 
----
+This is the one decision record of the project, and it describes the library as it is built today. The original,
+dated text of every decision and amendment, as it was written during the build, is kept in the
+[`v0.1.0` version of this file](https://github.com/venkydev02/Pipeforge/blob/v0.1.0/docs/decisions/adrs.md).
 
-### ADR-01: Tripartite Architecture (Planner → Plan Builder → Runtime)
-* **Status:** Accepted / Frozen. *Partially superseded (2026-10-10): the Planner now returns a JSON draft and not an initial `MigrationPlan` (ADR-10, ADR-13), and review is a required acknowledgement flag (ADR-13). The three-way split itself stands.*
-* **Context:** Conflating recommendation, plan construction, and execution leads to tight coupling between heuristic analysis and streaming execution.
-* **Decision:** Split planning and execution into three distinct domain responsibilities:
-  1. `MigrationPlanner` (discovers, recommends, creates an initial `MigrationPlan`) **[now: returns a JSON draft; see ADR-13]**.
-  2. `MigrationPlanBuilder` (constructs/reconstructs and validates `MigrationPlan` from consumer decisions) **[now: from the reviewed, acknowledged draft; see ADR-13]**.
-  3. `MigrationRuntime` (streams and executes the valid `MigrationPlan`).
-  `MigrationPlan` is the domain contract.
-* **Consequences:** Separates recommendation from plan validation, supports unchanged recommendations cleanly (an unchanged draft still needs the acknowledgement flag, ADR-13), and isolates the Runtime from consumer UI or storage formats.
+A new decision is added here as a new numbered ADR, and the decisions it changes get a new status in the same change.
 
----
+## Words used on this page
 
-### ADR-02: Bounded Streaming & Chunk-Oriented Processing
-* **Status:** Accepted / Frozen
-* **Context:** Real-world migrations involve 100K to 10M+ records. Loading complete datasets into RAM exhausts memory.
-* **Decision:** Stream CSV records in configurable chunks (default: 2,000 records). At no point is the entire file parsed into memory.
-* **Consequences:** Guarantees constant $O(1)$ memory usage (< 100 MB RAM) regardless of source file size.
+- **ADR** (architecture decision record): a short, numbered note of one decision: its context, the decision and its
+  consequences. Pipeforge's ADRs are numbered 01 to 36.
+- **Amendment**: a dated change to one part of an ADR, written below it. The rest of the ADR stands.
+- **Supersede**: a later ADR replaces an earlier one, or part of it.
+- **Consumer**: the developer who uses the library in their application.
+- **Stage**: one public call of the library: `analyze_headers` (match the columns by name), `analyze_column_values`
+  (measure the values) and `run` (validate and load the rows).
+- **Source column**: a column of the CSV file, named by its header. **Target column**: a column of the table being
+  loaded. **Target model**: the application's model class whose table is loaded, for example `"Employee"`.
+- **Mapped columns**: the Hash the consumer writes to say which source column fills which target column.
+- **Value mapping**: part of one entry of the mapped columns that rewrites values of the file, for example
+  `"Left" => "inactive"`.
+- **Adapter**: the part of the library that talks to one database library (ActiveRecord for now). **Core**: everything
+  else, which names no database library.
+- **Row-access boundary**: the rule that only the loading part of the adapter touches rows that are already in the
+  target database (see ADR-11).
+- **Dry run**: the whole run inside one database transaction that is rolled back at the end.
 
----
+## How to read the status of a decision
 
-### ADR-03: Two-Stage Validation Pipeline & Pre-Resolution Safety
-* **Status:** Accepted / Frozen
-* **Context:** Checking final target types or NOT NULL on unresolved foreign keys before lookup causes false validation failures (string query key `"Acme"` flagged as incompatible with integer FK `company_id`).
-* **Decision:** Split validation into Pre-Resolution (direct formats, types, required source fields) and Post-Resolution (foreign keys, integrity). Pre-resolution validation must never enforce target foreign key types on relationship-derived fields.
-* **Consequences:** Eliminates premature type-incompatibility errors during lookup candidate extraction.
+| Status | Meaning |
+|---|---|
+| **In force** | The decision holds today, as written. |
+| **In force, amended** | It holds, with the changes of its dated amendments, summarised under the decision. |
+| **Partly superseded** | Some items were replaced by a later ADR; the rest holds. |
+| **Superseded** | A later ADR replaced it. Kept as history. |
+| **Overtaken** | No ADR replaced it by name, but a later decision removed the problem it solved. Nothing in the code follows it. |
+| **Deferred** | Decided, or proposed, but not built for the first release. Listed in the [roadmap](../roadmap.md). |
 
----
+## The decisions at a glance
 
-### ADR-04: Explicit Unresolved Reference Representation (Not NULL)
-* **Status:** Accepted / Frozen
-* **Context:** Setting failed relationship lookups to `nil` causes `NOT NULL` constraints to throw misleading errors, hiding the fact that the source value was present but missing in the target database.
-* **Decision:** Failed relationship lookups produce an explicit `UnresolvedReference` domain object, never `nil`/`NULL`.
-* **Consequences:** Post-resolution validation distinguishes true missing values (`NOT_NULL_VIOLATION`) from missing parent records (`UNRESOLVED_REFERENCE`).
+The lines show which decision replaced or narrowed which. A decision with no line into it is still in force.
 
----
+```mermaid
+flowchart LR
+    subgraph first["The first design (Oct 8)"]
+        A01[01 Planner, Builder, Runtime]
+        A03[03 Two-stage validation]
+        A04[04 UnresolvedReference]
+        A05[05 Four validation states]
+        A06[06 Consumer-owned loaders]
+        A07[07 Direct vs relationship mappings]
+        A08[08 No ORM in the engine]
+        A09[09 engine.yml]
+        A10[10 PlanDraft, optional review]
+    end
 
-### ADR-05: 4-State Validation Taxonomy & Ownership Separation
-* **Status:** Accepted / Frozen
-* **Context:** A simple valid/invalid boolean forces the engine to reject records that consumer application logic or ORM callbacks would otherwise make valid.
-* **Decision:** Replace boolean validity with `VALID`, `HARD_FAILURE`, `DELEGATED`, and `UNRESOLVED`. The engine owns infrastructure validation; DB metadata provides structural constraints; the consumer/ORM owns business logic.
-* **Consequences:** Prevents the engine from prematurely rejecting records that consumer domain logic would make valid.
+    A11[11 Built-in ActiveRecord access]
+    A12[12 Names only]
+    A13[13 Acknowledgement flag]
+    A14[14 Staged methods]
+    A15[15 FKs are plain columns]
+    A16[16 Core gem + adapter gem]
+    A17[17 One run entry point]
+    A20[20 Target is a table]
+    A21[21 config/pipeforge.yml]
+    A23[23 One folder, gem per adapter]
+    A24[24 Boundary kept by review]
+    A26[26 Target is a model]
+    A28[28 Target class]
+    A35[35 One gem, adapter registry]
+    A36[36 Pipeforge::Migration]
 
----
+    A06 --> A11
+    A08 --> A11
+    A10 --> A13 --> A14
+    A01 --> A14
+    A14 --> A17
+    A03 -.overtaken.-> A15
+    A04 -.overtaken.-> A15
+    A07 -.overtaken.-> A15
+    A05 -.overtaken.-> A17
+    A11 --> A15
+    A11 --> A16 --> A23 --> A35
+    A16 --> A28
+    A23 --> A24
+    A20 --> A26
+    A09 --> A21 --> A36
+```
 
-### ADR-06: Loading Adapter Policy Ownership
-* **Status:** Superseded by ADR-11 (2026-10-08). Historical record only.
-* **Context:** Different deployment environments require different error-handling and persistence strategies (raw SQL vs. ORM models).
-* **Decision:** The engine decides what it knows about a record; the **loader adapter** decides how to handle that result. Core defines the loader capability contract (`LoadRequest` / `LoadResult`). The gem may provide a generic `DbBulkLoader`. ORM, API, and application-specific loaders are **consumer-owned** and are not gem deliverables.
-* **Consequences:** Keeps Core framework-agnostic while giving consumers full control over application-specific persistence.
+### What holds today
 
----
+If you read only one table, read this one. It names, for each topic, the decision that settles it now.
 
-### ADR-07: Direct vs. Relationship-Derived Mappings
-* **Status:** Accepted / Frozen
-* **Context:** Treating foreign key lookups as direct column copies creates confusion over whether source strings must convert directly to foreign keys.
-* **Decision:** Explicitly classify mappings into `direct` and `relationship_derived`. Direct mappings validate conversion upfront; relationship-derived mappings evaluate resolution targets.
-* **Consequences:** Eliminates conceptual confusion between direct column transfers and join resolutions.
-
----
-
-### ADR-08: Framework & ORM Agnosticism
-* **Status:** Superseded by ADR-11 (2026-10-08). Historical record only.
-* **Context:** Coupling the core engine to Rails or ActiveRecord prevents standalone CLI usage and limits performance for high-throughput bulk SQL.
-* **Decision:** Core engine is pure Ruby with zero required dependencies on Rails or ActiveRecord. The gem may ship generic SQL adapters (`DbRelationshipResolver`, `DbBulkLoader`). ActiveRecord/Sequel/API support lives in **consumer-owned** adapters, not in Core and not as mandatory gem features.
-* **Consequences:** Maximum portability, testability, and high-performance loading without prescribing an ORM.
-
----
-
-### ADR-09: One-Time Engine Configuration (`engine.yml`)
-* **Status:** Accepted / Frozen
-* **Context:** Requiring consumers to pass behavioral options (batch size, error strategies, timeouts, logging) for every migration invocation creates repetitive CLI flags and configuration drift.
-* **Decision:** The consumer defines organizational policies once in `config/engine.yml`. All migrations inherit these defaults without requiring repetitive per-migration flags. Programmatic overrides act as surgical overrides (CLI flags only once a CLI ships, which is post-MVP).
-* **Consequences:** Drastically reduces invocation complexity, prevents configuration drift, and cleanly separates engine-wide policies from migration-specific input.
-
----
-
-### ADR-10: Single `PlanDraft` Input, Optional Review, State-Only `MigrationPlan`
-* **Status:** Accepted (2026-10-08). **Partially superseded by ADR-12 and ADR-13 (2026-10-10).** Superseded: item 1 (the draft is now a JSON document with `findings`, `draft_plan` and `acknowledgement_flag`; no `state`/`facts` split, no `plan.to_draft`), item 4 (review is required again, as an acknowledgement flag), the gating wording in item 5 (ADR-12), and the idempotence property. Still in force: one input format, the state-only `MigrationPlan`, the Builder reads only the mapping state and never facts, `build` fails on uncovered required columns, and `build` reports all errors at once. It also superseded the "initial `MigrationPlan`" shape in ADR-01 (and removed the mandatory review there, which ADR-13 restored as a flag).
-* **Context:** *(Historical; see ADR-13.)* The draft architecture made consumer review mandatory and left the Builder's input undefined (the "consumer decisions" had no contract). The design at the time was that the Planner's output is directly runnable, review and editing are optional, and the Runtime needs only *state*, never the *facts* (scores, evidence, warnings) behind it.
-* **Decision:**
-  1. **One input format: `PlanDraft`.** It has a required `state` section (mappings, transforms, lookups, defaults) and an optional `facts` section (scores, evidence, warnings, alternatives, keyed by mapping). The Planner produces a `PlanDraft`. A consumer may edit it, strip `facts`, hand-write one, or derive one from an existing plan (`plan.to_draft`). All are the same shape. **[Superseded by ADR-13: the draft is the JSON document described there.]**
-  2. **One output format: `MigrationPlan` (P3).** It contains state only: no scores, evidence or review flags. It is the only thing `MigrationRuntime` accepts.
-  3. **`MigrationPlanBuilder` is a pure function `PlanDraft -> BuildResult` (plan or structured errors).** It reads only `state`. `facts` never influence validation or output. The Planner uses the same builder methods the public API exposes, so both authors obey identical invariants. **[ADR-13 lists exactly which draft keys the Builder reads.]**
-  4. **Review is optional and consumer-owned.** A consumer may pass the Planner's draft straight to `build` and then to the Runtime. The engine never requires, prompts for, or tracks a review step. **[Superseded by ADR-13: the Builder refuses any draft whose `acknowledgement_flag` is not `true`.]**
-  5. **Planner safety without a gate.** The Planner includes in `state` only mappings at or above the configured confidence threshold; lower-confidence and hard-gated candidates appear only in `facts`. It never invents value mappings or guesses ambiguous lookups. `build` fails if a target column is `NOT NULL`, has no `default_expression`, is not auto-generated, and is not covered by the plan (a direct mapping, a relationship mapping's `target_fk_attribute`, or a plan `default_value`). Nullable columns, DB-defaulted columns, auto-generated keys and `SemanticSchema` virtual attributes are never failures. **[Gating wording superseded by ADR-12: pairs at or above the inclusion threshold go into the plan, below-threshold candidates are listed as doubtful, and there are no hard gates. `SemanticSchema` was removed by ADR-11.]**
-  6. **`BuildResult` is success or errors, nothing else.** Success carries the `MigrationPlan`. Failure carries a list of errors, each with the affected column, a stable error code, and the reason it was rejected. All errors are reported at once. Errors are derived from `state` and the target schema only; the builder never reads `facts`, not even to suggest candidates (the consumer already has them in the draft's `facts`).
-* **Required properties (testable):** determinism (same mapping state, same plan); fact-independence (editing or removing facts never changes the built plan); ~~idempotence (`build(plan.to_draft) == plan`)~~ *(dropped by ADR-13)*; no plan without the acknowledgement flag *(added by ADR-13)*.
-* **Consequences:**
-  * Removes the undefined "consumer decisions" input; the draft is the review surface.
-  * Keeps P3 free of scoring and UI concerns; the Runtime stays unaware of the Planner.
-  * Docs were updated to match on 2026-10-08, and again on 2026-10-10 when ADR-12 and ADR-13 changed review and the draft shape; see `docs/planning/roadmap-and-phases.md` Phase 1 for the remaining schema work.
-  * Dry-run semantics become more important and must be defined in Phase 1.
-
----
-
-### ADR-11: ActiveRecord-Based Engine with Built-in Target Access
-* **Status:** Accepted (2026-10-08). **Supersedes ADR-06 and ADR-08**, and replaces the "adapter capability boundary" form of the zero-target-row-access rule with a module boundary.
-* **Context:** The plain-Ruby, adapter-based design made every consumer write database connections, relationship resolvers and loaders. The project goal is to minimize consumer work: the consumer states how a migration should behave, and the engine does the rest. That needs direct, built-in access to the target database and to the application's model metadata.
-* **Decision:**
-  1. **The gem depends on ActiveRecord** (a declared runtime dependency). It targets Rails applications and works in any Ruby process with an ActiveRecord connection established.
-  2. **Target access is built in:** schema and model metadata reading, relationship resolution, and loading. The consumer configures behavior through options (`engine.yml` and programmatic overrides), not through code.
-  3. **Zero target-row access is kept as a module boundary.** The Planner, Builder, and all pre-resolution Runtime stages read only schema and model metadata (columns, keys, indexes, foreign keys, enums, associations, validators). They never read business rows, value distributions, or "is this table empty" state. Only the relationship resolver (reads) and the loader (writes) touch business rows. A test enforces this.
-  4. **Internal seams stay.** The Runtime talks to the resolver and loader through in-process value objects (P5a/P5b, P7/P8). This keeps the Runtime testable with fakes and allows a custom component as an advanced extension point. Replacing them is never required.
-  5. **Model metadata is part of `TargetSchema` (P2).** Enums, associations, virtual attributes and validators are introspected from the model; the separate `SemanticSchema` (P2-Ext) contract is removed.
-  6. **Behavior options** (model validations, callbacks, timestamps, load strategy, transactions, error handling) are configuration, with defined defaults. See `docs/architecture/configuration.md`.
-  7. **The Runtime owns dead-lettering.** The loader returns a per-record outcome; the Runtime writes dead-letter records and the report.
-  8. **Removed:** the consumer-supplied SQL executor, the `adapters` config section, `protocol_version` on in-process objects, `unresolved_policy: defer`, `transaction_mode: whole_job`, and `concurrency > 1` (MVP is serial).
-* **Retained from earlier ADRs:** ADR-01 (as amended by ADR-10 and ADR-13), ADR-02 through ADR-05, ADR-07, ADR-09, and the 4-state validation taxonomy.
-* **Consequences:**
-  * Much less consumer effort; Rails users configure behavior and run.
-  * The engine is no longer framework-independent; non-Rails, non-ActiveRecord consumers are out of scope.
-  * Open items (supported ActiveRecord/Ruby versions, standalone use outside Rails, MySQL, resume after partial load) are tracked in `docs/planning/roadmap-and-phases.md`.
+| Topic | Today | Settled by |
+|---|---|---|
+| Public entry point | `Pipeforge::Migration.new(source_io:, target_model_name:)` with three stages | ADR-14, ADR-36 |
+| How columns are matched | By column names only, best score first, deterministic | ADR-12 (amended) |
+| Review | The consumer's own step between calls; no flag and no build step | ADR-14, ADR-17 |
+| Independence of the stages | Each stage checks its own input; `run` needs nothing from the others | ADR-18 (amendment of 2026-10-25) |
+| Foreign keys | Ordinary columns holding the parent's id; names are mapped to ids with a value mapping | ADR-15 |
+| Loading | One row at a time through the model, `save!(validate: false)` after validation | ADR-17 (amendments of 2026-11-02) |
+| Dry run | The same path inside one transaction that is rolled back | ADR-17 |
+| Types and limits | Read from the model and the table; casting is the model's own | ADR-18 (amendments) |
+| Which columns can be loaded | Not the primary key, ignored, generated or array columns | ADR-22 (amended) |
+| Failed rows | Row number, the record's attributes as JSON, at most one error for each column | ADR-30, ADR-31, ADR-33 |
+| Error shape | Seven fields, built by one catalog | ADR-34 (amended) |
+| Packaging | One gem with every adapter; the settings name the adapter | ADR-35 |
+| Settings | `config/pipeforge.yml`, found by convention, read once at boot | ADR-21, ADR-36 |
+| Database | PostgreSQL only for the first release | ADR-27 |
+| Names in fields | A text that names something ends in `_name` | ADR-29 |
 
 ---
 
-### ADR-12: Recommendations Are Ranked by Column Names Only; Values Feed Value Mappings
-* **Status:** Accepted (2026-10-10). Details and reasoning: `docs/architecture/recommendation-name-matching.md` (D1 to D16). *Refined by ADR-14 (2026-10-11): ranking, assignment and thresholds are unchanged; the value scan of item 3 now runs in its own stage, after the column mapping is settled, and only for the mapped columns.*
-* **Context:** The earlier design scored pairs with a weighted formula (name 0.45, type 0.25, values 0.20, structure 0.10) and used hard gates on types and values. That let data outvote names, hid contributions in one number, and meant a few dirty values could delete the obviously right column.
-* **Decision:**
-  1. **Ranking uses column names only.** Names are tokenized into words (separators, camelCase, digits, acronym runs). A pair of words scores `shorter / longer` when the shorter is a full prefix of the longer, otherwise 0. A pair of columns scores `2 x (sum of word scores) / (target words + source words)`, each word used at most once, minus a fixed penalty (10 points proposed) when matched words appear in a different order. For real foreign-key columns only, a trailing `id` is ignored as a reference marker.
-  2. **Assignment is greedy, one match per target column.** All pairs are sorted best-first by score; pairs with the same score are ordered by target column name and then source column name. The sorted pairs are walked down to the inclusion threshold: a target that already has a match is skipped, a source that was matched with a different score is skipped, and any other pair is a match. A source can be shared by targets that have the same score for it (see the amendment of 2026-10-23 below).
-  3. **Values never change the ranking and never remove a pair.** The source scan is a full streaming pass. It reports per source column the non-empty and empty counts and the distinct values with counts (every value is kept; the 1,000 cap of this item was removed on 2026-11-02, see the amendment of ADR-18), plus a cheap type-compatibility count per mapping. Distinct values exist to let the customer configure value mappings; whether data will load is answered by the dry run.
-  4. **Abbreviations and synonyms are configured by the customer** in `engine.yml` (global word synonyms and per-target-column aliases). No built-in vocabulary. Safe value-mapping suggestions only: exact matches to the model's allowed values ignoring case, spaces and punctuation, and a small fixed boolean word list.
-  5. **Columns the database fills or refuses to write** (auto-numbered keys, generated, virtual, read-only) are never recommended and are shown in the facts.
-  6. **Reference columns:** the source column is ranked by name like any other; the **lookup column** in the parent table is chosen by the customer and never guessed. A mapping without a lookup uses the source values as ids directly.
-  7. **Inclusion threshold:** pairs at or above it (default 55, a positive whole number, configurable) are matches; every other column is unmatched (amendment of 2026-10-23 below). Pairs with a 0 name score are not candidates.
-* **Consequences:** Rankings are reproducible from the names alone. When names tie, the data does not decide: a source shared by tied targets is left to the consumer, and a tie inside one target is decided by the column names and shown in `tied_with` (amendment of 2026-10-23 below). A pair with a clear data mismatch can be recommended; the facts flag it and the dry run and run-time validation catch the rows. Supersedes the weighted scoring formula and hard gates in `docs/architecture/recommendation-and-validation.md` (rewritten).
-* **Amendment (2026-10-21, superseded by the amendment of 2026-10-23): tied pairs are doubtful.** A pair that ties with another on score, exact matches and unmatched source tokens, and competes with it for the same source or target column, is no longer locked by the column position (which gave `Name` to `last_name` for no reason in the names). None of the competing pairs is a match; they are listed as doubtful, every tied candidate of a target is listed, and their columns stay free of lower pairs. The positions only fix the order of the output. A tied pair with no rival is still a match.
-* **Amendment (2026-10-21): words are not singularized.** The tokenizer used to turn plurals into singulars with a short built-in rule list. It was removed: no short list is right for every English word, and a wrong cut can make two different words equal. Words are kept as written (lowercased), so `name` against `names` scores 80% by the prefix rule instead of 100%. The table-name prefix is not removed from target column names (a rule for it was built and taken out for now, because without singularizing it also stripped words that only start the table word, such as `use_count` on `users`).
-* **Amendment (2026-10-23): matches by target, no doubtful list.** *Supersedes the rules of item 7 and the amendment of 2026-10-21 above, and changes the header result.* *(The shape of `matches` and of `unmatched_target_columns` is superseded by ADR-25: lists of entries with a `target_column:` field.)* The header stage gives the consumer the possible best matches and the state (metadata) of the target columns. Pairs are scored as before and sorted by score alone; pairs with the same score are ordered by target column name and then source column name, so the result is deterministic and does not depend on where the columns sit in the file or the table. The sorted pairs are walked down to the inclusion threshold: a target that already has a match is skipped; a source column that was matched with a different score is skipped (the target with the better score keeps it); any other pair is a match. A source column matched with the **same** score by an earlier pair is shared, so one source can appear in the matches of several targets when they tie, and the consumer chooses which to keep. Sharing looks at the score only. Everything else is unmatched: there is no `doubtful` list. The result is `matches`, keyed by target column in table order (`source_column`, `score`, `metadata`), `unmatched_source_columns`, and `unmatched_target_columns` as `{name:, metadata:}`. The metadata of a target column is its schema entry (type, sql type, limit, max length, precision, scale, nullable, default, foreign key), and replaces the separate `foreign_keys` list. `column_mapping` and the `reason` (ordered or unordered) are no longer part of the result; the consumer builds `mapped_columns` for `analyze_values` from `matches`. The reorder penalty is kept in the score. A trailing `id` is an ordinary word: `company_id` matches `Company Id` fully and `Company` less well (the reference-marker rule of D16 is removed). `inclusion_threshold` is a positive whole number. A tie inside one target (`Phone 1` and `Phone 2` for `phone`) is decided by the column names (`Phone 1` is the match), and the other source columns that had the same score for that target and were free to take it are listed in the match's `tied_with` (`["Phone 2"]`), so the consumer can see the tie; `tied_with` is an empty list when nothing tied.
+## Chapter 1. The first design (October 8)
+
+The project started from one idea: a migration has to be planned before it runs, and a person has to review the
+plan. The first nine decisions describe a planning tool with an engine behind it. Most of them were replaced within a
+week, once the build started, but they explain the shape of what came after.
+
+### ADR-01: Planner, Plan Builder and Runtime
+
+**Status: superseded** (by ADR-10, ADR-13 and finally ADR-14).
+
+- **Led to it:** mixing "what should be mapped" with "load the rows" couples a guess to a loop that writes data.
+- **Decision:** three parts. A Planner recommends a plan, a Plan Builder checks the consumer's decisions and builds a
+  `MigrationPlan`, and a Runtime streams the plan into the database.
+- **Led to:** the idea that each step hands over an explicit object survived and became ADR-14's "every stage
+  boundary is a contract". The plan object itself did not survive: the stage results became the plan.
+
+### ADR-02: Bounded streaming in chunks
+
+**Status: in force for the run; superseded for the column values stage** (ADR-18 amendment of 2026-11-02).
+
+- **Led to it:** files with millions of rows can't be loaded into memory.
+- **Decision:** read the source in chunks of a configurable size (2,000 by default), never the whole file.
+- **Led to:** the run still holds one chunk at a time (`execution.chunk_size`). The column values stage gave up the
+  memory bound on purpose: it keeps every distinct value, because a list cut short would hide values the consumer
+  needs for a value mapping. The cost is documented for the consumer.
+
+### ADR-03: Two-stage validation, before and after resolving references
+
+**Status: overtaken** by ADR-15.
+
+- **Decision:** check formats and types before looking up a parent row, and check foreign keys only after the lookup,
+  so that `"Acme"` is not flagged as a bad integer for `company_id` before it was resolved.
+- **Led to:** nothing. ADR-15 removed the lookup, so there is nothing to resolve and no second stage.
+
+### ADR-04: An explicit `UnresolvedReference` instead of `NULL`
+
+**Status: overtaken** by ADR-15.
+
+- **Decision:** a failed lookup gives an `UnresolvedReference` object, so a missing parent is not confused with a
+  missing value.
+- **Led to:** the distinction survived as two error codes: `value_missing` for an empty foreign key and
+  `parent_missing` for a value that no parent row has.
+
+### ADR-05: Four validation states
+
+**Status: overtaken.** Never built. The early protocols draft listed it as an open question; ADR-17 replaced it in practice with the
+`origin` and `code` of each error.
+
+- **Decision:** `VALID`, `HARD_FAILURE`, `DELEGATED` and `UNRESOLVED`, so that the engine does not reject a row that the
+  application's own logic would accept.
+- **Led to:** the concern behind it, "do not reject what the model would accept", became ADR-17's rule that the model's
+  own validations run on every row and the core adds only the checks the table enforces.
+
+### ADR-06: The loader belongs to the consumer
+
+**Status: superseded** by ADR-11.
+
+- **Decision:** the core defines a loading contract; ORM loaders are written by the consumer.
+
+### ADR-07: Direct mappings and relationship mappings
+
+**Status: overtaken** by ADR-15. Without lookups, every mapping is direct.
+
+### ADR-08: No framework or ORM in the core
+
+**Status: superseded** by ADR-11; its goal came back, narrowed, in ADR-16.
+
+- **Decision:** a pure-Ruby core with no Rails or ActiveRecord dependency; ORM support is the consumer's code.
+
+### ADR-09: Settings written once, in `engine.yml`
+
+**Status: in force, renamed** (ADR-21: `config/pipeforge.yml`; ADR-36: no `engine:` key).
+
+- **Led to it:** passing batch sizes and error policies on every call repeats them and lets them drift.
+- **Decision:** the consumer writes the behaviour once in a settings file; a call can override a setting.
+- **Led to:** the precedence rule that still holds: a call's argument, then the settings file, then the built-in
+  default.
+
+### ADR-10: One `PlanDraft` input, optional review, a state-only plan
+
+**Status: partly superseded** (by ADR-12, ADR-13, then ADR-14).
+
+- **Led to it:** the "consumer decisions" that the Plan Builder read had no defined shape.
+- **Decision:** one input format, `PlanDraft`, with **state** (what the consumer may edit: mappings, defaults) and
+  **facts** (scores, evidence, warnings). The Builder reads only state. Review is optional.
+- **Still in force:** the split between state and facts. Facts are recomputed on every call and never read back; only
+  the mapped columns and the value mappings are input. This is why the stage results today can be stored and shown,
+  and why editing a fact has no effect.
 
 ---
 
-### ADR-13: Acknowledgement Flag Required to Build; Draft as a JSON Response
-* **Status:** Accepted (2026-10-10). **Partially supersedes ADR-10** (optional review; draft shape). **Superseded by ADR-14 (2026-10-11):** the single JSON draft is replaced by a header result and a value result, and the acknowledgement flag is removed. The list of what the Builder reads (item 3) and the build errors (item 4, except the acknowledgement error) carry over.
-* **Context:** With ranking by names only and weak candidates visible but unmapped, a recommended plan can still be wrong, and review is the safeguard. A conditional gate based on confidence tiers was judged more complex and unreliable.
-* **Decision:**
-  1. **The Planner returns a JSON draft** with three parts: `findings` (visibility: source columns with non-empty/empty counts and distinct values; target columns with type, constraints, enums, and for reference columns the parent table and its columns), `draft_plan.column_mapping` (one entry per writable target column, keyed by target column name, each with `source_column`, `value_mapping`, optional `lookup`, and the facts `confidence`, `reason`, `type_compatibility`), and `acknowledgement_flag`.
-  2. **`MigrationPlanBuilder` accepts a draft only if `acknowledgement_flag` is `true`.** Missing or `false` means `build` fails. No thresholds or tiers are involved. Resetting the flag after later edits is the consumer's responsibility; the engine never resets it.
-  3. **The Builder reads only `source_column`, `value_mapping`, `lookup` and `acknowledgement_flag`.** Everything else (`findings`, `confidence`, `reason`, `type_compatibility`) is a fact and is ignored, even if edited or stale.
-  4. **Build errors** include: acknowledgement missing; a required target column (`NOT NULL`, no default, not filled by the database) with no `source_column`; a `source_column` or `lookup` column that does not exist. All errors are returned at once.
-  5. "No changes" remains valid: the consumer sets the flag without editing anything.
-* **Consequences:** Review is mandatory again, but as a plain flag and not a workflow. `MigrationPlan` (P3) stays state-only and the Runtime never sees facts. `overview.md`, `protocols.md`, `mvp-scope.md`, the README and the test strategy were updated to match. *(Superseded by ADR-14.)*
+## Chapter 2. The library reaches the database itself
+
+### ADR-11: The engine uses ActiveRecord and has built-in target access
+
+**Status: in force, narrowed** (by ADR-15 for lookups, by ADR-16 and later for packaging).
+
+- **Led to it:** with ADR-06 and ADR-08, every consumer had to write connections, parent lookups and loaders. That
+  is the hardest part of a migration, so the library saved the consumer almost nothing.
+- **Decision:** depend on ActiveRecord and read the schema and the model metadata directly. Keep one rule as a module
+  boundary, the **row-access boundary**: the analysis stages read only the source file and metadata (columns, types,
+  keys, enums, associations), never rows of the target, value distributions or "is this table empty". Only the loader
+  touches rows.
+- **Led to:** ADR-12 (if analysis can't read target data, names must rank the columns), ADR-15 (the lookup was the
+  only other part that read rows, and it was removed), and ADR-16 (keep the ORM out of the core even though the
+  library uses one). Removed for good here: a consumer-supplied SQL executor, `unresolved_policy: defer`,
+  whole-job transactions and concurrency above 1.
 
 ---
 
-### ADR-14: Staged Engine Methods; Every Stage Boundary Is a Contract; Acknowledgement Flag Removed
-* **Status:** Accepted (2026-10-11). **Supersedes ADR-13.** Restores ADR-10 item 4 (review is optional and consumer-owned). Refines ADR-12 item 3 (when the value scan runs). Ranking, assignment, thresholds and the row-access boundary (ADR-11, ADR-12) are unchanged.
-* **Context:** One draft that mixed column names, values and a review flag meant the value scan ran before anyone knew whether the column mapping was right, and the consumer had no clear place to see facts again after editing. Since ranking depends on names only (ADR-12), name matching and value analysis are separate pieces of work and can be separate steps. The acknowledgement flag existed to mark "someone looked at the draft"; with explicit steps, the consumer's call to the next step is that mark, and a consumer could always set the flag from code anyway.
-* **Decision:**
-  1. **The engine exposes one method per stage.** `Engine.new(config_path:, source_path:)` is given the configuration and the source once. Then, in order: `analyze_headers`, `analyze_values`, `build_plan`, `dry_run`, `run`. Each method is a function of its arguments (plus the configuration and the source path); the engine keeps no stage state between calls.
-  2. **Header stage (column mapping).** Reads only the source header row and the target schema (P2); never values. Returns a `HeaderAnalysis` with facts (source columns, target columns, unmatched columns on both sides, per-target candidates, doubtful candidates) and the editable state `column_mapping` (per writable target column: `source_column`, optional `lookup`). Names rank, as in ADR-12.
-  3. **Value stage.** Takes the (possibly edited) column mapping and the type of each mapped target column (from `TargetSchema`), and scans the source once, only for the mapped source columns. Returns a value result (`ValueAnalyzer::Result`) keyed by source column with, per column: the `target_column` it is mapped to, its position, the `empty` count, `type_compatibility` (`fits` and `total`: how many non-empty values fit the target type, by strict rules of our own and not ActiveRecord's lenient cast), and the distinct values split into `compatible` and `incompatible` lists, each with counts and its own cap (configurable); plus the editable state `value_mapping`. A target type with no fit rule yet fits every value. Values never change the column mapping.
-  4. **Recompute is the same method called again with the consumer's edits.** There is no separate "reanalyze" method: `analyze_values(mapped_columns:)` takes one parameter: for each mapped source column, its target column, its type information and, when it has one, its `value_mapping`. With a `value_mapping`, each value is measured as the value it maps to (a value that maps to nil or a blank counts as empty), so the facts show what would be loaded; the mapping comes back in the result, inside the column, to be edited and passed in again. Because the value mapping lives in the column's entry, it can never be given for a column that is not mapped. The file is read again each time, and nothing is kept in the engine's memory. The header stage follows the same pattern for its editable state.
-  5. **`build_plan(header_analysis, value_analysis)` returns a `BuildResult`:** a `MigrationPlan` (P3, state only) or all errors at once, each with the column, a stable code and the reason. It reads only `source_column`, `lookup` and `value_mapping`; facts are ignored, even if edited or stale. Errors: a required target column (`NOT NULL`, no default, not filled by the database) with no `source_column`; a `source_column` or `lookup` column that does not exist; a `value_mapping` for a target column that is not mapped; a stale value result (item 6).
-  6. **Staleness rule.** For every source column in the value result, the `target_column` it was computed for must equal the target column that source column is mapped to in the current column mapping; otherwise `build_plan` fails for that column. Nothing else (such as the source file) is compared.
-  7. **No acknowledgement flag.** Calling `build_plan` is the consumer's explicit step. Review is consumer-owned; the engine never prompts or tracks it. The dry run is the answer to "will this load".
-  8. **Every stage boundary is a named contract.** An engine method takes and returns only contracts: value objects with documented fields that serialize to and from plain JSON (`to_h` and a hash constructor), so a consumer can store, show, edit and pass them back. A component depends on the contract, not on another component's class. Each contract is documented in `docs/architecture/protocols.md` with its producer, its consumers, and which fields are facts (regenerated, never read by the next stage) and which are state (editable, read by the next stage).
+## Chapter 3. How columns are matched
 
-    | Contract | Produced by | Consumed by | Consumer edits |
-    |---|---|---|---|
-    | `SourceHeaders` | header read (Source) | header stage | none |
-    | `TargetSchema` (P2) | target schema reader | header stage, value stage (column types), `build_plan` | none |
-    | `HeaderAnalysis` (header result) | `analyze_headers` | `analyze_values`, `build_plan` | `column_mapping` |
-    | `ValueAnalyzer::Result` (value result, P1) | `analyze_values` | `build_plan` | `value_mapping` |
-    | `BuildResult` / `MigrationPlan` (P3) | `build_plan` | `dry_run`, `run` | none |
-    | P4 to P8 | Runtime stages | Runtime stages | none |
-    | `RunReport` | `dry_run`, `run` | consumer | none |
+### ADR-12: Recommendations are ranked by column names only
 
-    The value result is what `ValueAnalyzer` returns and replaces the earlier `SourceSchema`. Names and numbering of `SourceHeaders` and `HeaderAnalysis` are provisional until Phase 1 freezes the contracts.
-  9. **Unchanged:** the Runtime accepts only `MigrationPlan`; the order of Runtime stages; the dry run (rolled-back transactions, `target-access.md`); only the resolver and the loader touch business rows.
-* **Consequences:**
-  * The consumer sees column mapping first and value work second; a wrong column match costs no value scan.
-  * Facts can be refreshed after any edit without losing the edits.
-  * Going back is allowed; a value result made for an older column mapping is refused at build.
-  * A consumer can call `build_plan` on unreviewed recommendations. The build errors and the dry run are the safety net.
-  * The Source Analyzer needs a header-only read and a scan restricted to a list of columns, in addition to the full scan.
-  * The acknowledgement flag, its error code and ADR-13's single draft JSON are removed. Affected documents (`overview.md`, `protocols.md`, `mvp-scope.md` Definition of Done items 5 and 6, `testing-strategy.md`, `recommendation-name-matching.md` D8 and the draft JSON decisions, the README) are updated in the same change as this ADR is applied.
-  * **Open:** a `version` field on the stored stage results (ADR-11 removed `protocol_version` from in-process objects, but these are persisted by consumers between sessions); whether `analyze_values` may be limited to a subset of target columns; whether `reanalyze_headers` keeps a `lookup` when its `source_column` is changed.
-* **Amendment (2026-11-26): `Engine.new` reads the header and builds the target.** Every stage needs both, so loading them on first use saved nothing and spread the same errors over three methods. `Engine.new` now creates the source reader, reads the header, then builds the target and reads its schema, so `Source::Error` for an unusable header and `TargetSchemaError` are raised there, and an unusable header stops before the database is asked anything. A failed load is not tried again by a later call: the caller builds a new engine. Errors in the rows are still raised by the stage that reads them.
+**Status: in force, amended** (2026-10-21 twice, 2026-10-23). How matching behaves today, with examples, is in
+[matching columns](../../guides/matching-columns.md). The reasons behind each rule are below.
 
-### ADR-15: Foreign Keys Are Plain Columns; Lookup Deferred; Row-by-Row Validated Saves Through the Model
-* **Status:** Accepted (2026-10-14). **Narrows ADR-11** (built-in relationship resolution, P5a/P5b) and **ADR-10 item 6 and ADR-14 items 2 and 5** (`lookup`) for the MVP. Supersedes nothing else; the row-access boundary and the stage order are unchanged.
-* **Context:** The consumer already edits `value_mapping` in the value stage, so a name in the source (`"Acme Corp"`) can be mapped to the id of the parent row (`42`) without any engine feature. The engine cannot create a parent row that is missing, so a lookup that fails is an error whether the engine looked it up or the consumer mapped it. The lookup therefore adds convenience, not capability, and it is the only part that reads parent rows. The target model already checks that a required `belongs_to` parent exists when it validates a record.
-* **Decision:**
-  1. **A foreign key column is an ordinary target column.** Its source values are the primary key of the parent row. A consumer who has names maps them to ids with `value_mapping`, which the value stage already measures and returns. The MVP has no `lookup` in `column_mapping` or in the `MigrationPlan`, and no resolver (P5a/P5b).
-  2. **The loader saves one record at a time, through the model**, so the model's validations run. Bulk inserts that skip validations (`insert_all`, `upsert_all`) are not supported in the MVP.
-  3. **Parent existence is checked by the model at load time.** A required `belongs_to` adds the error `"<Association> must exist"` when the parent row is not found; the record is dead-lettered with that message. An association marked `optional: true` is not checked by the model, and the database foreign key constraint, if any, is the last guard. The engine does not change the model's settings.
-  4. **The header facts describe foreign keys from model metadata only:** for each target column that is the foreign key of a `belongs_to`, the association name, the parent model, and whether it is required. No rows are read.
-  5. **The value stage's type rules apply to the foreign key column** like any other column, so a name given where an id is expected is flagged before load.
-* **Consequences:**
-  * The MVP engine is smaller: no resolver, no `UnresolvedReference` (ADR-04) and no `lookup` build errors. Only the loader reads business rows, and it does so inside the model's validation.
-  * The error for a missing parent arrives at load, per record, with the model's message, and not before. The dry run (rolled-back transactions) shows it without writing.
-  * Each record costs one extra read for the existence check. The loader may turn on the ActiveRecord query cache to avoid repeats.
-  * A consumer whose model has no required association gets no existence check beyond the database constraint.
-  * Deferred, not excluded: lookup by a parent column, creating missing parents, and bulk loading. Each would be a new ADR.
-  * Affected documents (`overview.md`, `protocols.md`, `target-access.md`, `mvp-scope.md`, `testing-strategy.md`, `recommendation-name-matching.md` reference-column decisions, CLAUDE.md principles 1 and 3 and the flow diagram) are updated when this ADR is applied.
-  * **Amendment (2026-10-23): the header facts of a foreign key no longer say whether it is required.** *Changes item 4.* The metadata of a foreign key column is its association name and its parent table. The `required` field of the foreign key is removed, and so is `nullable` from the target column: the one answer to "can this column be left without a source column" is the column's own `required`, which the adapter sets (from NOT NULL and the default, see the last amendment of 2026-10-24 in ADR-18). A second answer on the foreign key could disagree with it, and nothing in the engine reads it. The model still checks parent existence at load, as items 3 states.
-  * **Open:** whether the Runtime's relationship-resolution stage is removed from the stage order or stays as a no-op; whether the post-resolution validation (ADR-03, ADR-05) still runs as a separate stage when it has nothing to resolve.
+- **Led to it:** the first scoring weighed names 0.45, types 0.25, values 0.20 and structure 0.10, with hard gates on
+  types and values. A few dirty values could remove the obviously right column, and one number hid why a pair won.
+- **Decision:**
+  - A name is split into lowercase words (at separators, camelCase, acronym runs and digits).
+  - Two words score `shorter length / longer length` when the shorter is the start of the longer, otherwise 0.
+  - Two columns score `2 × (sum of word scores) / (words on both sides)`, as a percentage, minus a fixed penalty when
+    the matched words are in another order.
+  - Pairs are taken best score first. Values never change a score.
+  - Abbreviations and synonyms come from the consumer, not from a built-in dictionary.
+- **Amendments:**
+  - *2026-10-21:* plurals are no longer turned into singulars (no short rule list is right for English: `news`,
+    `buses`). `name` against `names` scores 80 by the prefix rule. The removal of the table name from column names was
+    built and taken out for the same reason.
+  - *2026-10-21, then replaced on 2026-10-23:* tied pairs were briefly listed as "doubtful" and matched to nothing.
+  - *2026-10-23:* the result is the matches by target column with the metadata of each target column. There is no
+    doubtful list. A source column is shared by targets that tie on it, and the consumer chooses. Inside one target, a
+    tie goes to the source name that sorts first and the others are listed in `tied_with` (now
+    `tied_source_column_names`, ADR-29). A trailing `id` is an ordinary word.
+- **Led to:** ADR-14 (if names alone decide matches, matching and value work can be separate steps) and ADR-25 (the
+  shape of the matches).
+- **Not built:** the consumer-configured synonyms and per-column aliases of item 4, and the safe value-mapping
+  suggestions (exact matches to enum labels, a boolean word list). The settings file refuses `synonyms` and
+  `column_aliases` today as unknown settings. Both are on the [roadmap](../roadmap.md).
 
-### ADR-16: Framework-Agnostic Core; One Distribution per Adapter
-* **Status:** Accepted (2026-10-15). **Narrows ADR-11 item 2 and CLAUDE.md principle 4** for packaging: target access is still built in and still needs no consumer code, but it ships as an adapter distribution, not inside the core. Implements ADR-08.
-* **Context:** The engine should not depend on one database library. The first adapter is ActiveRecord; Sequel or others may follow. Each adapter has its own schema reader, loader and error mapping, and the rest of the engine is the same for all of them.
-* **Decision:**
-  1. **Two gems from one repository.** The core gem (`pipeforge`) has no database library in its gemspec. An adapter gem (`pipeforge-activerecord`) depends on the core. A consumer installs only the adapter gem; the core comes with it.
-  2. **Core owns:** `Configuration`, `Engine`, the contracts (P1–P8 value objects), `ValueAnalyzer` and `TypeChecker`, the source reading (CSV), the runtime loop, batch splitting, error collection, `Utilities`.
-  3. **Adapter owns:** the target schema (P2), the loader (P7/P8), transaction scopes, the pre-check rules derived from the schema, and the mapping of database errors to codes.
-  4. **Adapter contract** (names provisional until Phase 1 freezes the contracts):
-     * `schema(target_model:)` returns `TargetSchema` (P2). `target_model` is a class-name string; the adapter resolves it.
-     * `transaction(scope:) { ... }`, where `scope` is `:run`, `:batch` or `:row`. A nested scope is a savepoint, so an exception rolls back only that scope.
-     * `load_batch(rows:)` and `load_row(row:)` return a per-row outcome.
-     * `precheck_rules(target_column:)` returns rules the adapter can state with certainty, or none.
-     * `map_error(error)` returns the stage and the code (ADR-17 item 9).
-     The core calls these methods; it never names an ActiveRecord class.
-  5. **Boundary test.** A spec fails if any core file references `ActiveRecord`. The runtime is tested with a fake adapter that follows the same contract.
-* **Consequences:**
-  * A second adapter needs no change to the core, only a new gem that implements the contract.
-  * The consumer's setup is one gem line for the adapter. The core's gemspec has no Rails or ActiveRecord dependency.
-  * The adapter contract is a public API from the first release, so changing it is a breaking change.
-  * **Open:** the final method names; whether `schema` is one call or split into columns and associations.
-* **Amendment (2026-10-17): how the core finds the adapter.** *(Superseded by ADR-28: the engine reaches a target class that the adapter gem installs, and the `TargetAdapter` module and its `ensure_installed` check are gone.)*
-  * **The core's one door.** The core has a module, `Pipeforge::TargetAdapter`, with one method for each operation of the adapter contract (`TargetAdapter.schema(target_table:)` today). The core only ever calls these methods. It never holds, creates or receives an adapter.
-  * **The adapter gem installs the real adapter, once.** When the gem is loaded it calls `Pipeforge::TargetAdapter.install(adapter: Pipeforge::ActiveRecordAdapter.new)`. Each call on the module then goes to that installed adapter. A consumer who installed `pipeforge-activerecord` writes nothing about it, and `Engine.new` takes no adapter argument. If two adapter gems are loaded, the last one installed is used.
-  * **The installed adapter is shared** by every engine, so it keeps no state of its own. Specs stub `TargetAdapter.schema`, or install a fake adapter object the same way.
-  * **No adapter.** `Engine.new` checks that an adapter is installed (`TargetAdapter.ensure_installed`) before anything else, and stops with `target_adapter_not_installed` if none is. The engine cannot be built without an adapter gem.
-  * **Naming.** The target is the table (`target_table:`, ADR-20). The target adapter is the interface to it.
-* **Amendment (2026-10-17): the two gems are separate folders.** The repository holds `pipeforge/` (the core: `lib/`, `spec/`, its own gemspec) and `pipeforge-activerecord/` (the adapter, with its own gemspec, `lib/` and `spec/`); a root `Gemfile` points at both. The core's only runtime dependency is `smarter_csv`: it has no database library and no ActiveSupport, and a spec loads it in a fresh process to prove it. The adapter gem has its own version (`Pipeforge::ActiveRecordAdapter::VERSION`), apart from the core's. It states the range of core versions whose adapter contract it follows (now `>= 0.0.0, < 0.1`), and depends on `activerecord`. Each gem's specs run on their own.
+#### Why each matching rule is what it is
 
-### ADR-17: One Runtime Entry Point; Checkpoints; Dry Run and Run Share One Path
-* **Status:** Accepted (2026-10-15). **Supersedes ADR-13, and ADR-14 items 1 (the `dry_run` method), 5 (`build_plan`) and 9 (the runtime accepts only `MigrationPlan`).** **Narrows ADR-15 items 2 and 3:** batch loading (`insert_all!`) is now allowed, and the model-level save is the row path. **Deviates from CLAUDE.md principle 6** for `offset` and `limit` on purpose (item 3).
-* **Context:** A separate `build_plan` step added a stage that the consumer could not act on, because the header and value results already show the plan. The runtime is the public API, so it should take the two stage results directly, check them, and do the work. A large file that fails midway needs a way to continue, and a dry run that holds locks needs a time limit the consumer can see.
-* **Decision:**
-  1. **One method for the runtime:** `Engine#run(mode:, header_analysis:, value_analysis:, offset: nil, limit: nil, skip_callbacks: nil, strategy: nil, failed_rows:, report:)`. `mode` is `:dry_run` or `:run`. `offset`, `limit`, `skip_callbacks` and `strategy` given to the call override the engine configuration for that call. `failed_rows` and `report` are IO-like objects (item 12). `build_plan` and `dry_run` are removed.
-  2. **Contract check first, all errors at once.** Before any row is read, `run` checks: the value result matches the header analysis for every mapped column (ADR-14 item 6); each mapped source column is in the file header; each mapped target column is in the target schema; every required target column (`NOT NULL`, no default, not filled by the database) is mapped. Errors are collected and reported together (CLAUDE.md rule 22).
-  3. **`offset` and `limit` belong to the engine, not to a migration.** `Engine.new(config_path:, source_path:, offset: nil, limit: nil)` sets them for both `analyze_values` and `run`, because the value stage and the runtime must read the same slice. This departs from CLAUDE.md principle 6, which puts per-migration intent in the migration input; the decision is deliberate, and the call-level override in item 1 keeps the per-run choice available.
-  4. **`offset` is a checkpoint, not a plain number.** It is the pair `{byte_offset:, row_number:}` from an earlier run's checkpoint (item 5). A run without it starts at the top of the file. Seeking to a byte offset needs `seek` on the source IO (item 12).
-  5. **Checkpoint after every batch.** After each batch is committed, the report records the last processed row's `row_number` and `byte_offset`. A dry run never commits, so its checkpoint is a progress marker, not a resume point.
-  6. **Row numbers are absolute.** A row number is its 1-based data record number in the whole file, header excluded, so failed rows keep the same number after a resume. A quoted field can span lines, so it is not the line number. Blank and all-empty rows are not counted, as in `ValueAnalyzer`.
-  7. **One code path, two transaction layouts.**
-     * **Dry run:** one `:run` transaction around everything, rolled back at the end. Each batch runs in a `:batch` scope inside it.
-     * **Run:** each batch is its own `:batch` transaction, committed on success.
-     * **Batch failure, in either mode:** the batch scope is rolled back and its rows are retried one by one, each in a `:row` scope.
-  8. **Load strategy.** `strategy: auto | batch | per_record` in `engine.yml`, overridable per call. `batch` uses `insert_all!`, which raises on a duplicate; plain `insert_all` would skip duplicates silently and count them as loaded. `per_record` calls `save`. `auto` picks `batch` only when callbacks are skipped and the model has no validators.
-  9. **Error codes are a subject plus what is wrong.** The adapter's `map_error` returns one of: `value_not_unique`, `value_too_long`, `value_wrong_type`, `value_missing`, `parent_missing`, `value_breaks_check`, or `database_error` (which keeps the native code and message). Each error records its `stage`: `precheck` or `database`. These codes are proposed here and need rows in the codes table in `protocols.md`.
-  10. **Pre-checks.** The adapter supplies rules derived from the schema, applied after type casting. A rule is returned only when the adapter is certain; otherwise the row goes to the database. The value stage (ADR-14) may be stricter than the pre-check, because it only reports facts.
-  11. **Callbacks.** `skip_callbacks: true | false` in `engine.yml`, overridable per call. `batch` always skips validations and callbacks; `strategy: batch` with `skip_callbacks: false` is refused before the run, with its own code.
-  12. **IO-like objects.** Each option takes any object that has the methods it needs, and the engine checks them at construction or call time, collecting every missing method: the source needs `read`, `rewind` and `seek`; `report` and `failed_rows` need `write`. Error codes name the object and method, for example `source_io_missing_seek`.
-  13. **Dry run lock timeout.** `dry_run.lock_timeout` in `engine.yml`, in seconds, is set by the adapter on the dry run's transaction. A dry run holds its row locks, and the share locks that foreign key checks take on parent rows, until it ends; `configuration.md` and the operations notes document this so the consumer can choose full or offset runs when traffic is low.
-  14. **Result.** `run` returns a summary `{mode:, loaded_rows_count:, failed_rows_count:, checkpoint:}`. The failed rows go to `failed_rows` as JSON Lines, one failed row per line: row number, the original source values, and every error with `stage`, `column`, `code` and `message`.
-  15. **Determinism.** The same input, mapping and options give the same summary and the same failed rows, in file order.
-* **Consequences:**
-  * The consumer makes one call for each mode. The dry run is the only preview of what a run will do.
-  * A checkpoint allows a restart after a crash, but only with an unchanged file and mapping. The consumer checks that; the engine does not (consumer-owned, per the decision that file changes are not the engine's concern).
-  * A dry run with an offset starts from the same state as a run with that offset, so the two report the same failures when the database is unchanged.
-  * Model-level saves through `per_record` remain the only path that runs callbacks and validations; `batch` is the fast path for tables without them.
-  * **Open:**
-    * **Cast behavior (accepted).** ActiveRecord casts a value before it writes it: `"abc"` for an integer column becomes `0` and loads. The adapter does not reject it, because the database never receives the original text and so has nothing to reject. The value stage reports the mismatch before the run, and the consumer decides. This is documented for the ActiveRecord distribution, and a spec pins the behavior (`"abc"` loads as `0`) so a change in Rails shows up as a failure. Other adapters decide for themselves under the pre-check rule in item 10.
-    * **Checkpoint shape.** Passing the checkpoint pair as `offset:` is less friendly than a plain number. A plain byte offset plus a separate `row_number:` would also work.
-    * **Stage order.** Whether the post-resolution validation (ADR-03, ADR-05) stays as a stage now that there is no resolver (ADR-15).
-* **Amendment (2026-10-29): the run is built in layers, the validation layer first, and the engine writes no file.** *Supersedes items 1, 2, 3, 10, 12 and 14, and items 4 and 5 until the loading layer is built.* `Engine#run(mode:, mapped_columns:, offset: 0, limit: nil, &on_chunk)` takes the same `mapped_columns` Hash as `analyze_values` and nothing from an earlier stage: no `header_analysis:` or `value_analysis:`, so no check of a value result; `skip_callbacks:` and `strategy:` come with the loading layer. `failed_rows:` and `report:` are removed: the engine writes no file and takes no IO except the source (item 12 keeps only `read`, `rewind` and `seek` of the source). `offset` and `limit` are arguments of `run` (item 3 put them on `Engine.new` so that the value stage and the run read the same slice, which no longer matters because the stages are independent); `offset` is the number of data rows to skip, which is the `row_number` of the last row of an earlier run, and `byte_offset` is dropped from the checkpoint because the CSV reader gives no byte positions. When the checkpoint is written, and by whom, is decided with the loading layer. **The validation layer** reads the source in chunks (`execution.chunk_size`), applies the column mapping and the value mapping to each row (`RowTransformer`), and decides for every row whether it would load, without writing: the model-level check is the model's own `valid?`, asked of the object the adapter builds for the row (`build_record`, then `valid?` and `errors`, which map the model's errors to the shared codes), and the schema-level check is made once in the core from the `TargetSchema` (`SchemaChecker`), after the model's validation, on the values the model record then holds (`attributes`: cast to the column types and after the model's callbacks, which can change a value, so they are what would be loaded): a required column left empty is `value_missing`, a text longer than `max_length` is `value_too_long`, an integer outside the size of `limit` (from 0 up to twice as high for an unsigned column), a float that is infinite or past the largest its size holds, or a decimal with more digits before the point than `precision - scale` is `value_out_of_range`, and a value that is not a label or stored value of an enum is `value_not_allowed`. A mistake found by both levels on the same column with the same code is reported once, with the model's entry. A value that does not look like the type of its column (`abc` in an integer column) is not checked, so the cast behavior above stands. An empty value on a column that has a default is left out of the attributes, so the default fills it; only a required column fails when empty. The adapter's once-per-chunk `preload_parents(records:)` loads the parents of a chunk's records with one query for each association, so a required `belongs_to` does not cost a parent query for each row. This replaces item 10: the adapter does not supply `precheck_rules`. Two rows of the file with the same unique value are not found by this layer, because nothing is written; the loading layer and the database find them. **Result (replaces item 14):** `run` returns `RunResult(processed_rows_count:, valid_rows_count:, failed_rows_count:)`; the result of each chunk, `ChunkResult(first_row_number:, last_row_number:, processed_rows_count:, valid_rows_count:, failed_rows_count:, failed_rows:)`, is yielded to the block as soon as the chunk is done, and a failed row is `FailedRow(row_number:, mapped_values:, errors:)`, where `mapped_values` is the row after the column mapping and the value mapping, keyed by target column, never the raw source row, and each error has `origin`, `target_column`, `code` and `message`. What to do with the failed rows (a JSON Lines file, a table, a log) and with the progress is the consumer's. Only one chunk and three counters are held in memory. **Loading comes next, per row** (`load_row`, the transaction scopes, the dry run), then the batch-level strategy (`load_batch`, `insert_all!`, `strategy:`, `auto`). An empty foreign key of a required parent is `value_missing` on the foreign key column, and `parent_missing` is a foreign key that has a value no parent row has. New codes: `value_out_of_range`, `value_not_allowed` and `value_invalid` (a model validation with no shared code); `value_missing`, `value_too_long`, `value_not_unique` and `parent_missing` are now reported by the validation layer, not only by the database.
-* **Amendment (2026-11-02): rows are written one at a time, and the transactions come from the model adapter.** *Supersedes items 4 and 5 for the loading of single rows, item 7 for the scopes and the "Loading comes next, per row" of the amendment above, and the adapter operations `transaction(scope:)`, `load_row(row:)` and `map_error(error)` of ADR-16.* `run` takes the rows of a chunk in file order and, for each one, validates it and, when it passes, writes it before the next row is looked at, so a later row sees the rows written before it. The model record gains `load`, which writes the record in its own transaction (`requires_new`: a real transaction when none is open, a savepoint inside the dry run's) with `save!(validate: false)`, because the validation already ran; the model's callbacks still run (`skip_callbacks` comes with the batch layer). When the database refuses the row, only that row is undone and the run goes on: the failed row carries errors with `origin: :database`, `target_column` (always nil for a refusal of the database: the column is not worked out from the message, which differs between databases), `code` and the native `message`. The codes are the shared ones where they mean the same (`value_not_unique` for a unique index, `parent_missing` for a foreign key, `value_missing` for NOT NULL, `value_too_long`, `value_out_of_range`), `value_invalid` (with `origin: :model`) when a callback stops the save, and the new `database_error` for any other refusal; the mapping is inside the model record, so there is no separate `map_error`. The model adapter gains `transaction(rollback_at_end:) { ... }`, which runs the block in one transaction on the connection of the table's model and, with `rollback_at_end`, undoes it when the block ends. It has no `scope:` parameter: the row level lives in the model record, and a second level comes back with the batch layer. `RunProcessor` calls it once, around the whole run, for `mode: :dry_run` only; a `:run` opens no transaction of its own, so each row commits alone. A dry run and a run therefore report the same failed rows for an unchanged database, and a dry run keeps nothing. The chunk block is called inside the dry-run transaction, so in a dry run it must not write to the target database (its writes would be undone, or wait on the dry run's locks); a consumer that must keep something uses another connection. Because rows are written as they pass, two rows of the file with the same unique value are now found (by the model's uniqueness validation, or by the database), which the amendment above said the validation layer could not do. The parents of a chunk are still loaded once, before any of its rows is written, so a parent created by an earlier row of the same file is not seen by the model's parent check. `valid_rows_count` now counts the rows that passed and were written. **The `stage` of an error entry is renamed `origin`**, with the values `schema` (the core's checks of the target schema), `model` (the application model's validations and callbacks) and `database` (the database refused the row): the field says where a mistake was found, not a step of a process, and `precheck` hid the difference between the model and the schema. This replaces `stage` (`precheck` or `database`) in ADR-17 item 9 and in the amendment above; each producer sets the origin of its own entries (`SchemaChecker`, the model record). Not built: `dry_run.lock_timeout` (needs PostgreSQL and MySQL statements), `skip_callbacks`, the batch strategy, the checkpoint.
-* **Amendment (2026-11-02): `limit` is removed, and `chunk_size` is an argument of `run`.** *Supersedes the `limit` of item 1, item 3 and the amendment of 2026-10-29.* `limit` ("process only n rows after the offset") existed so that a slice could be run and so that the value stage and the run read the same slice. The value stage no longer reads a slice, and a resume needs only `offset`, the `row_number` of the last row of an earlier run; nobody asks for a run of just n rows of a CSV. So `Engine#run`, `RunProcessor.call` and `Source::CsvReader#each_chunk` have no `limit`, and a run always goes to the end of the file. The chunk size is a choice of the run (the consumer's memory and speed), so `run(mode:, mapped_columns:, offset: 0, chunk_size: Configuration.execution.chunk_size, &on_chunk)` takes it as an argument that overrides the `execution.chunk_size` setting for that call: this is the precedence "programmatic override > `pipeforge.yml` > built-in default", and the setting stays. The arguments of `run` are checked together: `mode` must be `:dry_run` or `:run` (before, any other value, a typo such as `:dryrun` or the string `"dry_run"` included, was read as a real run and wrote to the database), `offset` must be a whole number of at least 0, and `chunk_size` a whole number of at least 1. A wrong one stops the call before the mapped columns are checked, before any row is read and before a dry-run transaction is opened, with a plain `ArgumentError` whose message lists every wrong argument (in the order mode, offset, chunk_size, joined with "; "). It is a mistake in the consumer's call, not in their data, so it has no error class and no code. The configuration file follows the same rule: a file that cannot be used (not valid YAML, not `name: value` entries, an unknown section or setting, a wrong value) raises a plain `ArgumentError` with the same sentences as before, still all collected in one message, and `ConfigurationError` with its eight codes (`config_file_not_valid_yaml`, `config_file_not_name_value_entries`, `engine_not_sections`, `unknown_section`, `section_not_settings`, `unknown_setting`, `setting_not_positive_whole_number`, `setting_not_whole_number_0_to_100`) is removed; errors about the consumer's data keep their classes and codes (rule 23 of `CLAUDE.md` says so). The checks are `Utilities.positive_whole_number?`, which the configuration check uses too, and `Utilities.non_negative_whole_number?`. The module that runs the whole run, `Runtime` before this amendment, is named `RunProcessor` (file `run_processor.rb`): it pairs with `ChunkProcessor` and `RunResult`.
+ADR-12 was worked out as sixteen small decisions, D1 to D16, on 2026-10-09 and 2026-10-10. For each rule still in
+force, the reason and the alternatives that were weighed:
 
-### ADR-18: Stage Input Is Validated Against Current Truth; Types Come from the Schema
-* **Status:** Accepted (2026-10-16). **Amends ADR-14 item 4** (the consumer no longer sends a type for each mapped column) and **ADR-14 item 3** (the value stage takes no type). Drift detection by fingerprints (items 10 and 11) was removed by the amendment of 2026-10-25. Extends ADR-14 item 6 (staleness) with new error codes.
-* **Context:** Each request builds a new `Engine`, so a stage's input is a hash the consumer may have edited, stored, or produced by an older gem version. The engine must check that input against the current source and target schema on every call, and must not trust types or facts sent back to it.
-* **Decision:**
-  1. **State and facts.** The consumer sends state only: `source_column` per target column, `value_mapping`, and any split (item 5). Facts (types, constraints, enums, counts, confidence, reasons, compatibility) are never read from input; they are recomputed on every call. Edited facts have no effect.
-  2. **Types come from the target schema.** `analyze_values` takes `target_column` and optional `value_mapping`. The engine looks up the type, limit, length, precision and scale from the current `TargetSchema` on each call. The consumer cannot send a type.
-  3. **Two validation layers, shape first.** Shape validation (required keys, JSON types, a supported `version`, no unknown keys) runs before any file or database access. Semantic validation runs next, against the current source headers and the current `TargetSchema`.
-  4. **Unknown keys are rejected.** A typo in a key is reported, not ignored.
-  5. **One source column may feed several target columns only with a split** *(relaxed by the amendment of 2026-10-23: a source column may feed several target columns, each measured on its own).* Each such entry names the separator and the index of the piece it takes (for example `{ source_column: "Name", separator: " ", index: 0 }`). A source column used without a split may feed only one target column. A split piece is measured like any other mapped value (its measurement rules are open, see below).
-  6. **Mapped-to values are not validated.** The value stage reports which values fit the target type (`TypeChecker`), and the consumer fixes the rest. A value that does not fit is a fact, not an error.
-  7. **Errors carry a `path`.** Each error entry has `path` (for example `column_mapping.email.source_column`), `code`, `message` and the fields that locate it. The `path` is added to the error table in `protocols.md`.
-  8. **Every stage validates its own input** through one shared validator, so the rules are identical in every stage.
-  9. **`run` requires both results** and checks them as ADR-17 item 2 describes, with the new codes. All errors are returned together.
-  10. *(Removed by the amendment of 2026-10-25.)* **Each reader owns its fingerprint.** The source reader produces `source_fingerprint` (SHA-256 of the file's raw bytes, computed while streaming), only when `source.fingerprint` is on (item 11). The target schema reader (the adapter's `schema`, ADR-16) produces `schema_fingerprint` (a stable hash of the relevant columns, types and constraints, independent of column order). Each stage result carries the fingerprints of the inputs it was built from. A stage compares the fingerprint it receives with the one its reader computes now, and reports `source_changed` or `schema_changed` (with `path`) on mismatch. A stage never computes a fingerprint for an input it does not read.
-  11. *(Removed by the amendment of 2026-10-25.)* **The source fingerprint is optional, set in `engine.yml`** (`source.fingerprint: true | false`). The engine does not decide it per call.
-      * **Off (default, proposed):** no source fingerprint is computed or compared. The consumer owns the question of whether the file changed (ADR-17). The value result has no `source_fingerprint`.
-      * **On:** the value stage builds the SHA-256 batch by batch during its existing pass, over each parsed row serialized as a JSON array of its values in header order, one row per line, and returns `source_fingerprint` at the end. No extra read is needed for that. `run` then makes a first pass that parses every row and builds the same fingerprint, before any batch is loaded, and compares it with the value result's. The load is the second pass. A mismatch stops the run with `source_changed` before any row is loaded. If the value result has no fingerprint, `run` refuses with `source_fingerprint_missing`.
-      * The schema fingerprint is checked on every call whichever way the option is set, because it is cheap.
-* **Amendment (2026-10-21): item 2 is built, and the table is given to the engine once.** *(The shape of `mapped_columns` and the codes of the validator were changed by the amendment of 2026-10-23 below.)* `Engine.new(source_io:, target_table:)` takes the target table, because every stage works on the same table; `analyze_headers` takes no argument and `analyze_values(mapped_columns:)` reads only `target_column` and an optional `value_mapping` from each entry (a `type` sent with a column is ignored); the value mapping lives in the column's entry, so it can never be given for a column that is not mapped. The engine reads the schema of the table on each call and passes the type, limit, length, precision and scale of each mapped target column to the value stage. One validator in the engine, `MappedDataValidator`, checks the mapped data against the file header and the schema and raises every mistake together in one `InvalidMappedColumnsError` (renamed from `IncompleteColumnsError`): `mapped_column_not_in_file` (it replaces `Source::MissingColumnError`, which is gone), `column_missing_target_column`, `target_column_not_in_schema` (the column does not exist, or it is the primary key, an ignored or a generated column) and `target_column_has_several_sources` (two or more source columns are mapped to one target column, which holds one value per row). The engine turns the keys of a value mapping into text before the value stage runs, because the values of the file are text (`1` and `"1"` are the same key); two keys that give the same text become one key, and the later one is used. The value stage no longer validates; `run` will call the same validator. The engine reads the schema of the target table once and keeps it, like the header of the source, because an engine is built for one source and one table. `column_missing_type` is gone. The engine builds one `Source::CsvReader` when it is created and gives it to every stage; the source is not expected to change while the engine exists, so the reader reads the header once and keeps it, and reads the rows again on every pass.
-* **Amendment (2026-10-23): mapped columns are keyed by target column, and the required columns are checked.** *Changes the input shape of items 2 and 5 and the codes of the amendment above.* `analyze_values(mapped_columns:)` is keyed by target column, like the `matches` of the header result were (a list since ADR-25), and each entry names its `source_column` and optionally a `value_mapping`: `{"email" => {source_column: "Mail"}}`. The consumer can pass `header_analysis.matches` (or the part they keep) as it is, because the other keys are ignored. The value result is keyed by target column too; each summary has its `source_column` and the `position` of that column in the file, and does not repeat the target column. A source column may be mapped to several target columns: that is the consumer's choice and not a mistake, so the restriction of item 5 (one source column for one target column without a split) no longer applies, and the source column is measured once for each target column. `MappedDataValidator` checks only what the engine needs to be correct: the shape of the input (`mapped_columns_not_name_value_entries` when the mapped columns are not a Hash, which stops at once; `mapped_column_not_name_value_entries` when an entry is not a Hash; `value_mapping_not_name_value_entries` when a given value mapping is not a Hash, `nil` included, so a mapping that is not wanted is left out of the entry; the keys and values of a value mapping are not checked), then `target_column_not_in_schema`, `column_missing_source_column` (an entry names no source column), `mapped_column_not_in_file`, and `required_column_unmapped` (a required target column has no entry). `column_missing_target_column` and `target_column_has_several_sources` are gone. `analyze_values` uses the check and so will `run`. A target column is required when the adapter says so: `TargetColumn` has a `required` field, set by the adapter because it knows what its framework fills in. The ActiveRecord adapter follows the database definition only, because the database is the source of truth: it sets it for a NOT NULL column with no default or default function, leaving out the columns Rails fills itself (the timestamps of a model that records them). The model is not consulted: a `belongs_to` the model requires on a column that accepts NULL does not make the column required, and a migration that disagrees with its model is for the app to fix. `required` is part of the metadata in the header result.
-* **Amendment (2026-10-23): the model decides what a column is, not the database.** *Supersedes the statement in the amendment above that the database definition is the source of truth.* The application loads through its own model (ADR-15 item 3, ADR-17), so a model that disagrees with its table fails in the application too, and the engine does not guard against it. The ActiveRecord adapter therefore reads every attribute of a target column from the model: the type, size, precision, scale and default from the model's attribute (`type_for_attribute`, `column_defaults`), which can differ from the table when the model overrides them, and `sql_type` from the model's column list. A column is `required` when the model has an unconditional presence validation for it (a validation with `if`, `unless` or `on` does not count, because it is not certain), or for the `belongs_to` that uses it as its foreign key (Rails puts that validation on the association name, which the adapter maps back to the column), and the model gives it no default. `NOT NULL` in the database is not consulted, and the exception for the timestamps Rails fills is gone, because no validation requires them. A `NOT NULL` column that the model does not require is not asked for, and a row without it fails at load with the database's error, per row. The columns the model ignores are not in its column list, and generated columns are still left out.
-* **Amendment (2026-10-24): `required` is NOT NULL and no default; the types stay the model's.** *Supersedes the rule for `required` in the amendment above; its rule for types stands.* A column is `required` when it refuses an empty value (`null` is false) and has no default: not in the table (a value or a default function, read from the column object) and not in the model (`column_defaults`). The model's presence validations and its `belongs_to` settings are not looked at: a column is made NOT NULL on purpose, and nobody leaves a column nullable when the model needs it. The exception for the timestamps Rails fills is not brought back, so a NOT NULL `created_at` or `updated_at` without a default is required and the consumer maps a source column to it (one source column may feed both). The type, limit, precision and scale still come from the model's attribute (`type_for_attribute`), so an `attribute` override counts, and so does `default`, which is the model's (`column_defaults`: a default only the model sets counts, and an enum shows its label). `TargetColumn` gains `enum_values`, `nil` or the label => stored value pairs from `defined_enums`, so the header result shows them. The value stage reads them too: a value in an enum column fits when it is one of the labels or one of the stored values (as text), whatever the stored type is, because the model accepts both and rejects anything else. The loader casts a stored value written as text (`"1"`) to the stored type before it loads, because `save` accepts the integer `1` and the label but rejects the text `"1"`; `insert_all!` accepts both.
-* **Amendment (2026-10-24): the timestamps a model fills count as a default.** *Supersedes the sentence about the timestamps in the amendment above.* A column is not `required` when the model records timestamps (`record_timestamps`) and the column is one of the timestamp attributes it fills on save (`all_timestamp_attributes_in_model`, for example `created_at` and `updated_at`): the model supplies the value, which is a default in effect, and a consumer should not have to invent a source column for it. This is the only case where the model's code, and not a declared default, is read for `required`; a callback that sets any other column, or a validation, is still not looked at. On a model that does not record timestamps, a NOT NULL timestamp without a default is required like any other column. A consumer may still map a source column to the timestamps to load the original values.
-* **Amendment (2026-10-24): the consumer builds the mapped columns; the header result is not passed in.** *Supersedes the sentence in the amendment of 2026-10-23 that says `header_analysis.matches` can be passed as it is.* `mapped_columns` is a plain Hash that the consumer builds, keyed by target column, with `source_column:` and an optional `value_mapping:` in each entry. The header result is something to read when building it, and its objects are never handed back to the engine. The engine adds the type metadata, the position of the source column and a type checker to the entries it is given, which are the consumer's own, and does not copy them.
-* **Amendment (2026-10-25): the fingerprints are removed.** *Supersedes items 10 and 11, and in ADR-19 the `raw_lines` interface, the schema fingerprint and the fingerprint steps of items 1 to 4.* The stages are public calls that do not depend on each other's output: a consumer may call `run` without ever calling `analyze_headers` or `analyze_values`. A fingerprint made the later stage depend on an earlier result, and forced a consumer who only wants `run` through those stages to get one. The source fingerprint (`source.fingerprint`, `source_fingerprint` in the value result, the `Fingerprint` class) and the error code `setting_not_true_or_false` that only that setting used are removed from the code, and the schema fingerprint is not built. `source_changed`, `schema_changed` and `source_fingerprint_missing` are not raised. Whether the file or the table changed since an earlier stage is the consumer's question, as ADR-17 already says for a checkpoint. `run` still reads the target schema itself and checks what it needs against it. This also raises a question for the run contract: `run` should take what it needs (the mapped columns with their value mappings) and not require the result of an earlier stage.
-* **Amendment (2026-10-29): `TargetColumn` gains `unsigned`.** The range of an integer column depends on whether it holds negative numbers, and the value stage and the run's schema check assumed it always does. `TargetColumn` has a boolean `unsigned`, true for an integer column whose range starts at 0 and reaches twice as high (2 bytes: 0 to 65,535, not -32,768 to 32,767), false for every other column. Like the type, size and default, the ActiveRecord adapter reads it from the model's attribute: the attribute type is `ActiveRecord::Type::UnsignedInteger`, which MySQL gives to a column declared unsigned (PostgreSQL has no unsigned integers, and SQLite's column objects do not say). The header result shows it in each column's metadata, the engine passes it to the value stage with the other type fields, and both the value stage and `SchemaChecker` use the unsigned range for such a column, through `ColumnLimitsChecker`. The attribute type class is internal to ActiveRecord, so a change in its name shows up as a failing adapter spec. The same amendment makes floats respect their size: for a float column `limit` is the number of significand bits (24 or less is single precision, anything else or none is double), which the adapter already reports (`float(24)`, PostgreSQL `float4` and MySQL `float` give 24), and `Utilities.largest_float` gives the largest finite number for it. `TypeChecker` no longer calls a text such as `1e9999` (which Ruby reads as infinity) or a number past the column's range a fit, and `SchemaChecker` reports `value_out_of_range` for an infinite float or one past the range, so the run does not load `Infinity`. The limits of a column are written once, in `ColumnLimitsChecker` (see the amendment of 2026-10-29 below). A decimal is rounded to its scale before its digits are counted, because the database stores the rounded number (`999.999` in a column of scale 2 is stored as `1000.00`).
-* **Amendment (2026-10-29): the value stage checks the value the adapter would load.** *Supersedes the fit rules "strict, our own" in `protocols.md` and narrows ADR-17's cast-behavior note.* The core is the orchestrator and the adapter acts at every stage, so what is specific to the target is asked of the adapter. The model adapter gains `cast_text(column_name:, text:)`, which returns the value it would load for a text, or nil when it cannot read it (for ActiveRecord, `type_for_attribute(column).cast(text)`; it reads no row). The value stage casts each distinct text with it. A nil cast means the adapter cannot read the text, so it does not fit; otherwise the cast value must be within the limits of the column, which the adapter does not check. The limits (integer size and `unsigned`, decimal digits after rounding to the scale, float range, string length, enum labels) are written once, in `ColumnLimitsChecker`, which takes a value that was already cast and returns a `Violation` (a code and a detail that never quotes the value) or nil; the run's `SchemaChecker` asks the same checker about the values the model record holds, so the two stages cannot disagree on a limit. The cast is lenient (`abc` in an integer column is `0`, `1,000` is `1`, `no` in a boolean column is `true`) and such a text fits, so the core no longer has its own patterns for numbers, booleans, dates, times, timestamps and uuids, and `TypeChecker` is removed. To keep the casts visible, an entry of either list carries `casted_to`, the cast value written as text, when that differs from the text (on an incompatible entry it shows why: `999.999` in a decimal column of scale 2 is cast to `1000.0`, which has too many digits before the point) (a date as ISO 8601, a decimal in plain notation, a time in ISO 8601 and UTC); a consumer filters on it to find the values the cast changed, and its absence means the text is the loaded value. A difference in formatting alone also shows it (`10.50` is `10.5`, and a timestamp gains the `T` and the zone). Every type is cast, including a type the core knows no limit for (json, inet and so on); a cast value that is not a string, a number, a boolean, a date or a time (an array, a range) is never given as `casted_to`. The rest of the result keeps its shape (the compatible and incompatible lists, `fits` of `total`). A form that the adapter reads in a way the file may not mean, such as `02/03/2024` read day first, fits, and the consumer's review is their own. `ValueAnalyzer.call` takes `model_adapter:`, and `Engine#analyze_values` gets it from `TargetAdapter.model_adapter`.
-* **Amendment (2026-11-02): the value stage reads row by row and keeps every distinct value.** *Supersedes the cap of 1,000 distinct values per list and the "bounded memory" promise of the value stage in ADR-02 and ADR-12, and the chunked scan with merged partial results.* The value result is complete only after the last row: a value that first appears in the last row changes the lists. A cap would therefore hide values from the consumer, who needs every one to write a value mapping, and paging or an offset cannot work, because what a page shows can change until the end. So `source.distinct_values_cap` is removed, with the `source` section of `pipeforge.yml` (a file that has it is now refused as an unknown section), and every distinct value of every mapped column is kept in both lists. The run stage is different and keeps its chunks: a failed row is final the moment it is found, so each chunk's failed rows go to the consumer's block and the run holds one chunk. The value stage no longer reads in chunks: `Source::CsvReader#each_row` yields one row at a time, `ColumnSummaryBuilder` keeps the running measurements of a column (empty cells, fits, total and the two `DistinctValues` lists), and `ValueFitChecker` casts and checks a value. A value already listed is only counted, because the list it is in says whether it fits; only a new value is cast, once. `ChunkProfile`, `ChunkAnalyzer` and the `merge` methods are removed, and `execution.chunk_size` is a setting of the run only. The result keeps its shape. The cost is memory: it grows with the number of distinct values of the mapped columns, so a column of unique ids holds one entry per row; this is documented for the consumer, and a mapped column that is not worth listing is simply not mapped for the value stage.
-* **Amendment (2026-11-02): the value stage is renamed the column values stage.** *Renames the stage; nothing else about ADR-14 item 3, ADR-18 or the amendments above changes.* The stage measures each mapped column (its empty cells, how many values fit, its distinct values), and "value stage" did not say whose values it reads, while the value mapping and the values the run loads are values too. The name is not `analyze_columns`, because the header stage also works on columns (it matches them by name); it says that this stage reads the values in each column. So `Engine#analyze_values` is `Engine#analyze_column_values`, the module `ValueAnalyzer` is `ColumnValueAnalyzer` (`ColumnValueAnalyzer::Result`, `ColumnSummary`, `ColumnSummaryBuilder`, `DistinctValues`, `ValueFitChecker`), its files moved from `value_analyzer` to `column_value_analyzer`, and the text "value stage", "value result" and "value analyzer" is "column values stage", "column values result" and "column values analyzer". The result, the behaviour and the settings are the same. The older decisions and amendments in this file keep the names they were written with, because they are dated records: read `analyze_values` there as `analyze_column_values` and `ValueAnalyzer` as `ColumnValueAnalyzer`.
-* **Amendment (2026-11-12): `cast_text` says whether the adapter could cast the text and gives the value in two representations, and the entries show it in JSON types.** *Changes the answer of `cast_text` and the meaning of the entry key `casted_to`.* `cast_text(column_name:, text:)` answers a `CastResult`, a value object of the core with `castable`, `cast_value` and `json_value`, with the two values when the adapter can cast the text, and `CastResult::NOT_CASTABLE` (castable false, both values nil) when it cannot, so the caller decides what a text that cannot be cast means. A castable text has two representations of the same data: the `cast_value`, the Ruby object the model would load (nil for the JSON null), on which the limits are checked, and the `json_value`, the same value in plain JSON types (`as_json`: a date is its ISO 8601 text, a datetime is its ISO 8601 text with its offset, a decimal is a string, a number, a boolean, an object and an array stay as they are, and nil is nil; a non-finite float becomes nil). A json or jsonb text is decoded as JSON, so the column stores the object and not a JSON string, and a text that is not JSON is not castable. In the run, a text that is not JSON is a failed row with the code `value_not_json`. The two lists are the fields `compatible` and `incompatible` of a `DistinctValueLists`, two arrays, and their values are value objects of fixed shape: a `CompatibleValue` has `value`, `count` and `casted_to`, and an `IncompatibleValue` has the same and `reason`. `casted_to` is the `json_value` of every listed value, the text itself included, so the shape does not depend on the value; it is `nil` for the JSON null (in the compatible list) and for a text that is not castable (in the incompatible list), and a consumer compares it with `value` to find what the cast changed. The reason of an incompatible value is `value_not_castable` (a new code, reported only by the column values stage) when the adapter could not cast the text, or the code of the limit the cast value breaks (`value_too_long`, `value_out_of_range`, `value_not_allowed`), the same codes the run reports for the same limits. The column summary builder asks the adapter, and the limits checker of the column gives the violation of the cast value. The run does not yet follow the castable flag for the other types: a text the adapter cannot cast is still assigned as text and loads as ActiveRecord reads it (`abc` in an integer column is `0`, an impossible date is nil); the cast-behavior note of ADR-17 stands until a later change.
-* **Amendment (2026-11-13): the column summary reports `empty` and the two counts of its lists, and has no `type_compatibility`.** *Supersedes `type_compatibility` (`fits`, `total`) in the amendments above and in item 3 of ADR-14.* The summary of a column keeps `empty` and its `distinct_values`; `type_compatibility` is removed. `distinct_values` has, next to the lists `compatible` and `incompatible`, `compatible_count` and `incompatible_count`: how many values the column accepts and how many it does not, each the sum of the `count` of its list (not the length of the list, which is the number of different values). The number of non-empty values is the two counts added up, and it is not stored; the counts are in the result so that a consumer does not have to add up the lists.
-* **Amendment (2026-11-13): `cast_text` is renamed `cast_value` and takes the value as it is, and the lists name each value of the file with its `mapped_value`.** *Supersedes `cast_text(column_name:, text:)` of the amendment of 2026-11-12, and the rule of the amendment of 2026-11-02 that a mapped value is listed in place of the text of the file.* `cast_value(column_name:, value:)` takes a text of the file or what a value mapping gives, in its own shape (a Hash, an Array, a number, `false`), and the adapter decides what it means: for a json or jsonb column a text is decoded as JSON and a Hash or an Array is used as it is, which is how `run` assigns it, so the analysis and the run agree on a mapped Hash. The builder no longer turns a mapped value into text. The lists are keyed by the text of the file: a `CompatibleValue` or an `IncompatibleValue` has `value` (the text of the file) and `mapped_value` (what it is loaded as: what the value mapping gives, in its own shape, or the text itself when the mapping has no entry for it) and `mapping_applied`, next to `count`, `casted_to` and, for an incompatible value, `reason`. Two texts of the file that map to the same value are two listed values. Each listed value also has `mapping_applied`, whether the value mapping has an entry for the text (an entry that maps a text to itself counts), so a value that does not fit and was not mapped still needs a mapping, and one that was mapped has a mapping that does not fit. A consumer who builds a value mapping reads the keys it needs from `value`, and after an edit each text shows what it loads as.
-* **Amendment (2026-11-13): the column values stage takes a promised shape of a mapped column and no longer writes into the consumer's entries.** *Supersedes the part of the amendment of 2026-10-24 that says the engine adds the type metadata, the position of the source column and a type checker to the entries it is given, for the column values stage.* The consumer still writes `mapped_columns` as a plain Hash. After `MappedDataValidator` has checked it, `analyze_column_values` makes a `ResolvedMappedColumn` for each entry, a value object with `source_column`, `value_mapping` (its keys turned into text, empty when there is none) and `target_column` (the `TargetColumn` of the schema, which gives the type and the limits), and the analyzer takes those objects. The analyzer reads the position of each source column from the header and builds a limits checker for each target column with `ColumnLimitsChecker.for(target_column:)`; `ColumnLimitsChecker.new` takes its type and limits as keyword arguments. A `type` or a limit written in the consumer's entry is not read, as before, and the entries and the mappings the consumer gave are not changed by the analysis. `run` is not changed by this amendment: it still takes the entries as a Hash, and the engine still replaces the keys of their value mappings by text before it.
-* **Amendment (2026-11-15): an enum column is a set of labels, and the stored values are not part of the schema.** *Supersedes the rule of the amendments above that an enum column accepts its labels and the values the database stores for them, and the `enum_values` field (the label => stored value pairs).* An enum is a set of names, so the engine works with its labels only. `TargetColumn` and the metadata of the header result have `enum_labels`, `nil` or an array of texts (`["draft", "placed"]`), in place of `enum_values`; the adapter reads the labels from the model's enum declaration, and a label that the model keeps as a number is read as its text. `ColumnLimitsChecker` takes `enum_labels:` and accepts a value only when its text is one of the labels, so the value that the database stores for a label, written as text (`"1"`) or as a number, is `value_not_allowed` in the column values stage and in the run, with the same code. The adapter no longer casts the value of an enum column (`cast_value` gives it as it is) and `build_record` sets a value that is not a label aside for the record to report: the cast of ActiveRecord's enum type turned a stored number into its label and left its text alone, which showed the same value in two ways. A consumer whose file holds the stored values translates them with a value mapping. A native database enum is not a model enum and is unchanged (its labels are not known; see the audit of PostgreSQL).
-* **Amendment (2026-11-15): `unsigned` is replaced by `is_signed`.** *Changes the `unsigned` field of `TargetColumn` and of the metadata of the header result.* `is_signed` is `true` for an integer column that holds negative numbers, `false` for an unsigned integer column (the type MySQL gives to a column declared unsigned), and `nil` for every other column, which has no sign; `unsigned` was `false` for every other column, which read as a fact about a column that has none. `ColumnLimitsChecker` takes `is_signed:` and uses the range from 0 up only when it is `false`, so a checker built with no `is_signed` reads an integer column as signed, as before. The integer ranges are unchanged.
-* **Amendment (2026-11-15): the `columns` field of `ColumnValueAnalyzer::Result` is renamed `column_summaries`.** *Renames a field of the result of ADR-18; nothing else about it changes.* The field is a Hash from each mapped target column to its `ColumnSummary`, so its name now says that, and it no longer reads like the `columns` of a `TargetSchema`. A consumer reads `result.column_summaries["email"].distinct_values`, and `to_h` has the key `column_summaries`. `source_identifier` and `row_count` are unchanged, and the class keeps the name `Result`, like the results of the other stages.
-* **Amendment (2026-11-23): the results no longer have `source_identifier`.** *Removes a field of the header result and of `ColumnValueAnalyzer::Result` that ADR-18 and its amendments above kept.* `source_identifier` was the file path of the source, or its class name when it had none. The consumer gives the engine its source and already knows what it is, so the field only repeated what the consumer passed in, and a consumer who stores a result on its own can add the name itself. The header result and `ColumnValueAnalyzer::Result` (and their `to_h`) lose the field, `HeaderAnalyzer.call` no longer takes `source_identifier:`, and `Source::CsvReader` and `Source::ReusableIO` lose `identifier`. Nothing else about the results changes. ADR-29 no longer lists `source_identifier` among the texts that are not names.
-* **Amendment (2026-11-24): the mapped columns are written with Symbols, a String key is read as the Symbol, and a wrong shape is an `ArgumentError`.** *Supersedes the codes `mapped_columns_not_name_value_entries`, `mapped_column_not_name_value_entries` and `value_mapping_not_name_value_entries` of the amendments above, and the rule that a key of an entry that the engine does not read is ignored.* The consumer is a Ruby program, so `mapped_columns` is written with Symbols: `{email: {source_column_name: "Mail", value_mapping: {...}}}`. The engine read the target column names as Strings and the keys of an entry as Symbols, a mix that no single JSON option gives, so a mapping that came back as JSON was refused with a misleading message. Now one class, `MappedColumns`, replaces `MappedDataValidator`: it takes the mapping, the header names and the target columns, makes a copy with the keys the engine reads (target names as Strings, entry keys as Symbols), so a key written as a String or a Symbol is read the same way and the caller's Hash is not changed (of two keys that give the same text the later one is kept), raises the `ArgumentError` when it is built, and `resolved_mapped_columns!` gives the resolved Hash or raises `InvalidMappedColumnsError` for the data mistakes. The keys of a `value_mapping` are values of the file and are turned into text as before. A mistake in the shape is a mistake in the call, so it raises a plain `ArgumentError` that names every such mistake: an entry that is not a Hash, a key of an entry other than `source_column_name` and `value_mapping` (a mistyped `value_mapping` was ignored before, and the mapping was lost silently), or a `value_mapping` that is neither a Hash nor `nil` (`nil` is read as no value mapping, an empty one; it was an error before); mapped columns that are not a Hash are reported alone. The shape is checked before the data. The entry of `target_column_not_in_schema` no longer has the fields `table_name` and `source_column_name` (it names the target column only), and its message says "the target table" instead of naming it. The four codes about the data stay: `target_column_not_in_schema`, `column_missing_source_column`, `mapped_column_not_in_file` and `required_column_unmapped`. The results keep Strings for the column names they hold (`column_summaries["email"]`, `attributes["email"]`).
-* **Error codes (proposed):** `version_not_supported`, `key_not_known`, `key_missing`, `value_wrong_json_type`, `source_column_not_in_file`, `target_column_not_in_schema`, `target_column_not_writable`, `source_column_used_without_split`, `split_separator_missing`, `split_index_not_whole_number`, `value_mapping_for_unmapped_column`, `value_mapping_not_text`, `required_column_unmapped`, `value_result_out_of_date`.
-* **Consequences:**
-  * The UI can store the results as plain JSON and send them back, and the engine rejects anything that no longer matches the schema it checks (the file and the table are not fingerprinted, see the amendment of 2026-10-25).
-  * Types can no longer be wrong, because the consumer does not send them.
-  * A split adds a mapping shape the value stage must measure. Its rules are part of the open items.
-  * **Open:**
-    * *(Removed by the amendment of 2026-10-25.)* **Default for `source.fingerprint`:** shipped as off (proposed). Confirm in Phase 1.
-    * *(Removed by the amendment of 2026-10-25.)* **Fingerprint input (decided):** the parsed rows, not the raw bytes. Whitespace trimming, quoting, line endings and dropped blank rows are applied before the rows are fingerprinted, so edits that cannot change the loaded values do not count as changes. JSON keeps the values of each row separate: a comma inside a value cannot be mistaken for a separator. Empty cells are `null`, and a newline inside a value is written as `\n`.
-    * **Split measurement:** whether each piece's values are measured after the split, and how the `index` counts (from 0 or from 1).
-    * **Version rules:** which versions the engine accepts, and what happens to results from an older gem.
+| Rule | Decision | Why | Considered and not chosen |
+|---|---|---|---|
+| D1 Words | Split a name into lowercase words at separators, camelCase, acronym runs (`HTTPServer` → `http`, `server`) and digits. No stop words. | This is how identifier-splitting tools and schema-matching systems normalise names, and both sides must split the same way or words won't line up. Stop words (`no`, `of`, `number`) are easy to get wrong. | Turning plurals into singulars: no short rule list is right for English (`buses` → `buse`, `news` → `new`), and a wrong cut makes two different words equal. Removing the table name from column names: it also cut words that only start like the table name (`use_count` on `users`). Both were built and removed. |
+| D2 Word score | Two words score `shorter / longer` when the shorter is the full start of the longer, otherwise 0 (`addr` against `address` is 57, `name` against `username` is 0). | It reproduces the first example the project started from (`First` against `F` is 20). Dividing by the longer word stops `name` scoring 100 against `namesake`; requiring a full start stops matches inside a word (`id` in `video`). | Suffix matching and fuzzy scores (n-grams, Jaro-Winkler): they catch typos and compounds but are hard to explain. |
+| D3 Synonyms | No built-in abbreviation dictionary; synonyms and aliases come from the consumer (not built yet). | Abbreviations depend on the business. The importers surveyed (react-spreadsheet-import, tableflow, Dromo) all use alias lists declared by whoever owns the target, and none ships a general dictionary. | Mining abbreviations automatically: neither small nor deterministic. |
+| D4 Column score | `2 × (sum of word scores) / (words on both sides)`; each source word is used once. | Counting only the target's words makes extra source words free, so `Name`, `User Name` and `Company Name` would all tie at 100 for `name`. The symmetric form keeps the ranking, stays between 0 and 100 and compares across targets. | Summing over the target's words only. |
+| D5 Ties | Take pairs best score first; a source is shared only by targets that tie on it at the same score; inside one target the tie goes to the name that sorts first and the others are listed. | A plain `Name` scores 67 against `first_name`, `last_name` and `full_name`; ranking each target alone would give one source to all three. Best-first is deterministic and easy to explain: "the highest score claimed it first". | Optimal assignment (the Hungarian method): it can score higher in rare cases but is hard to explain. |
+| D6 Names only | Values, types and constraints never remove a pair or change the ranking. | The consumer can reproduce every recommendation from the names alone, and one dirty value in a million (`twenty` in `Age`) can't demote the right column. Whether the data loads is answered by the dry run. | The weighted formula and the hard gates of the first design, and adjustments of about ±15 points from types and values. |
+| D7 Every target visible | Every target column appears, either matched or unmatched; a pair under `recommendation.inclusion_threshold` (55) is not a match. | A target with no recommendation would look forgotten. | Listing weak pairs as "doubtful" guesses (D14, replaced on 2026-10-23). |
+| D9 Word order | Matched words in another order lose a fixed `recommendation.reorder_penalty` (10 points) once per pair (`Birth Date` against `Date of Birth` is 70). | The same meaning is often written in another order, so a reordered name should still match, but the same-order column should win a tie. | Strict order: it would drop `Birth Date` against `Date of Birth` to 40, under the threshold. Ignoring order: a reordered name would tie with the exact one. |
+| D10 Unwritable columns | Columns the database fills or refuses to write are never recommended; ADR-22 later left them out of the schema. | A generated column refuses every row, and an auto-numbered key can clash with ids the database hands out later. | |
+| D11, D12 Values | The column values stage exists for value mappings and keeps every distinct value; whether data loads comes from the dry run. | Before value mappings are written, a "loadable" percentage on raw values misleads. A list cut short would hide values the consumer needs to map. | A cap of 1,000 values per column. |
+| D13 Suggestions | Suggest a value mapping only when certain: an exact enum label ignoring case and punctuation, or a fixed yes/no word list (not built yet). | A wrong value mapping corrupts data silently; an unmapped value is visible and the dry run shows what happens to it. | Guessing by likeness ("`A` starts like `active`"). |
+| D16 Reference columns | A foreign key column is ranked by name like any other; a trailing `id` is an ordinary word. | The names can't tell whether a source holds ids, codes or names, so no rule assumes it. The lookup by another column was replaced by ADR-15. | A marker that dropped `id` before scoring. |
 
-### ADR-19: Source and Target Adapters Own Their Input and Their Fingerprints
-* **Status:** Accepted (2026-10-16); the refactor moves the reader without new behavior. **Extends ADR-16** with a source side. An adapter gives the core a common interface to the data (source rows, source headers, the target schema). Adapters do not validate; all validation stays in the core. Fingerprinting was removed by the ADR-18 amendment of 2026-10-25, so the `raw_lines` interface, the schema fingerprint and the fingerprint steps below no longer apply. Naming: the option, the value and the error use `fingerprint` (ADR-18 item 11), not `checksum`.
-* **Context:** The header stage, the value stage and the run each read the source file, and the run also reads the target schema. Today the chunk reader lives inside `ValueAnalyzer`, and each stage would otherwise re-implement the reading and the checks.
-* **Decision:**
-  1. **Source reader** (one class per source format; CSV for the MVP). It is the only object that reads the file, and it gives the core this interface:
-     * `headers`: the trimmed header names in file order.
-     * `each_chunk`: the chunks of raw rows, as the current chunk reader gives them. The chunk reader moves out of `ValueAnalyzer` to this shared place, so the header stage, the value stage and the run use the same reading code.
-     * *(Removed by the amendment of 2026-10-25.)* `raw_lines`: the raw lines of the file, exactly as read, for the core to fingerprint. Used only when `source.fingerprint` is on.
-  2. **Target adapter** (per distribution, ADR-16). It provides:
-     * `schema(target_model:)`: the `TargetSchema` (ADR-16 contract).
-     * *(Removed by the amendment of 2026-10-25.)* The core computes the schema fingerprint from this schema, so the adapter does not compute it.
-  3. **The core does all validation.** Column checks (source and target) and the errors all live in the core (the fingerprint computation and comparison that were listed here were removed, see the amendment of 2026-10-25). Adapters never validate; they only give access to data. This keeps each rule in one place for every adapter.
-  4. **Every stage uses the core's readers.** The header stage reads `headers`; the value stage reads `each_chunk`; `run` reads `each_chunk` for the rows (the fingerprint step that came before it was removed, see the amendment of 2026-10-25).
-* **Consequences:**
-  * One place reads the source, so the rules about trimming, blank rows, row numbers and malformed rows hold for every stage.
-  * A new target adapter must supply the schema, and nothing else.
-  * The core stays free of database libraries; the source side has no database dependency.
-  * **Decided:** one class per source format, sharing one interface (`headers`, and `each_chunk`, which takes a block and returns the number of data rows), so a new format is a new class (open/closed, CLAUDE.md rule 15). The CSV class is `Pipeforge::Source::CsvReader`.
-  * *(Removed by the amendment of 2026-10-25.)* **Open:** `raw_lines` and the fingerprint are not built by this refactor; they come with the source fingerprint work (ADR-18 item 11).
+D8 (the acknowledgement flag), D14 (the draft's layout) and D15 (the draft's JSON) described the plan draft, which
+ADR-13, ADR-14 and ADR-17 replaced.
 
-### ADR-20: The Target Is a Table Name; the Adapter Finds the Model
-* **Status:** Accepted (2026-10-16). **Amended by ADR-26 (2026-11-10): the target is named by its model class again.** **Replaces `target_model:` with `target_table:`** in ADR-16 item 4 and ADR-19 item 2 (`schema(target_table:)`), and reverses the earlier choice to name the target by model class.
-* **Context:** The core is framework agnostic (ADR-16). A model class is an ActiveRecord idea, but every database library has tables. A table name is the one name every adapter understands, so the core and the stage results name the target by its table.
-* **Decision:**
-  1. **The consumer names the target by its table**, for example `target_table: "users"`. The core, the stage results and the error entries use that name.
-  2. **The adapter turns the table into whatever it loads through.** The ActiveRecord adapter finds the application model whose `table_name` is that table, and builds record instances from it. Validations, callbacks, enums, `belongs_to` checks and `ignored_columns` therefore always apply. If it finds no model, it stops with `active_record_model_not_found`. If several models share the table (single table inheritance), it uses the base class. There is no anonymous-model fallback: this rule belongs to the ActiveRecord adapter, and another adapter decides for itself.
-  3. **`TargetSchema` names the model it was read from** (`model`: the class name), because with the ActiveRecord adapter a model always exists.
-  4. **Codes that belong to one adapter carry its name as a prefix.** The core does not know them. A concept that only one adapter has, such as a model, gets a prefixed code: `active_record_model_not_found` (field `table`). A concept every adapter has, such as a missing table, keeps a plain code: `target_table_not_found` (field `table`). The prefix is the adapter's name (`active_record_`, and for example `sequel_` for a future adapter), so a consumer can tell which adapter an error came from.
-* **Consequences:**
-  * The core never names a model class, so a second adapter has nothing to translate.
-  * With the ActiveRecord adapter, the parent-existence check at `save` (ADR-15 item 3) and the callbacks always apply, because a model always exists. A table with no model cannot be loaded by this adapter until the application defines one.
-  * `strategy: auto` (ADR-17 item 8) picks `batch` when the model has no validators.
-  * Affected docs (`protocols.md`, `configuration.md`, `target-access.md`, `overview.md`) replace `target_model` with `target_table` when this is applied.
-  * **Decided in the build:** the ActiveRecord adapter finds the model by scanning `ActiveRecord::Base.descendants` for a non-abstract class with that `table_name`. It never loads models: the consumer does (amended 2026-10-21; the adapter first called `Rails.application.eager_load!` itself, which loaded the whole application on every schema read and the consumer's code without being asked). With single table inheritance it uses the base class; with several unrelated models on one table it uses the one whose class name comes first, and the schema names it. A table that is missing gives `target_table_not_found`, and a table with no model gives `active_record_model_not_found`, both raised as `TargetSchemaError`.
-  * **Open:** the prefix rule for codes an adapter adds beyond the shared ones, and whether a table with several unrelated models should be an error instead of a choice.
-* **Amendment (2026-11-25): the code for a model that is not found is `model_not_found`.** *Supersedes the example `active_record_model_not_found` in item 4.* Every ORM adapter turns the table into a model or a class of its own, so "no model with that name" is a concept every adapter has, like a missing table, and its code keeps no adapter prefix. The entry is the same (field `model_name`, the same sentence), only the code changes. The prefix rule of item 4 still holds for a concept that only one adapter has.
+**Research sources:** [Cupid](https://www.microsoft.com/en-us/research/publication/generic-schema-matching-with-cupid/),
+[COMA](https://old.dbs.uni-leipzig.de/file/vldb01.pdf), [Valentine benchmark](https://arxiv.org/pdf/2010.07386),
+[XML matchers survey](https://arxiv.org/pdf/1407.2845),
+[react-spreadsheet-import](https://github.com/UgnisSoftware/react-spreadsheet-import),
+[tableflow csv-import](https://github.com/tableflowhq/csv-import),
+[Dromo mapping guide](https://dromo.io/blog/data-mapping-best-practices-csv-imports),
+[AMAP](https://sites.udel.edu/se-research/2008/05/05/amap-automatically-mining-abbreviation-expansions-in-programs/).
 
-### ADR-21: The Configuration File Is Found by Convention
-* **Status:** Accepted (2026-10-17). **Amends ADR-09** (the file was `engine.yml`, and its path was passed to the engine) and the loading search described in `configuration.md`.
-* **Context:** A path that every consumer has to pass says nothing the consumer can choose in a useful way. Tools such as RSpec and Bundler find their files by name and place, and the consumer just writes the file.
-* **Decision:**
-  1. **The file is `config/pipeforge.yml`**, relative to the directory the program runs in (the root of a Rails application when run from the console, a runner or a rake task). The constant is `Pipeforge::Configuration::DEFAULT_PATH`. Wherever older text says `engine.yml`, this file is meant.
-  2. **A missing file is not an error.** Every setting has a default, so the engine works with no file. A file that is there but cannot be used is still an error (`config_file_not_valid_yaml`, `config_file_not_name_value_entries`, and the others). The code `config_file_not_found` is removed.
-  3. **No override.** `Engine.new` takes only the source (`source_io:`); there is no `config_path:`, no environment variable and no search.
-  4. **`Pipeforge::Configuration` is one module, reached from the class itself.** `Configuration.execution`, `.source`, `.recommendation` and `.path` give the settings, for example `Configuration.execution.chunk_size`. Reading the file and checking every value are private methods of the module; there is no separate settings class and no instance.
-  5. **The settings are read once, when the gem is loaded.** `Configuration.load` takes no arguments: it reads `config/pipeforge.yml` and keeps the result, and `require "pipeforge"` calls it, so a file that cannot be used stops the application as it boots. The settings are shared by the whole process. If a later `load` fails, the settings from before stay.
-  6. **Each part reads the settings it needs from `Configuration`.** The reader, the two analyzers and the chunk analyzer have no `config:` argument, and the engine builds and passes no configuration. Specs write a `config/pipeforge.yml` in a temporary project directory and call `load`; no method exists only to reset it.
-* **Consequences:**
-  * A consumer writes one file in a known place and passes nothing to say where it is.
-  * A misspelled file name is silently ignored and the defaults are used. This is the cost of treating a missing file as the defaults.
-  * One configuration per process: two engines in one process read the same settings, and a change to the file is seen only after the process restarts.
-  * The parts depend on a global (`Configuration`) in place of an argument; their specs load the settings they need.
-  * The file is read when the gem is required, so the working directory must be the project's at that moment.
+### ADR-25: The matches are a list of entries
 
-### ADR-22: The Schema Holds Only the Columns That Can Be Given a Source Column
-* **Status:** Accepted (2026-10-17). **Amends D7 and D10** in `recommendation-name-matching.md` (a column the database fills or refuses to write was listed in the facts with a status) and the `writable` and `unwritable_reason` fields of the `TargetSchema` column in ADR-16.
-* **Context:** The core only needs the columns it can match and load into. Whether a column is filled by the database, ignored by the model or generated is knowledge of one adapter, and nothing in the core used the list of the others: the header result only echoed it.
-* **Decision:**
-  1. **The target adapter returns only the columns that can be given a source column.** The ActiveRecord adapter leaves out the primary key, the columns the model ignores, and generated columns. Timestamps stay.
-  2. **`TargetColumn` loses `writable`, `unwritable_reason` and `primary_key`.** The header result loses `not_writable_target_columns`. The matcher scores every column it is given.
-  3. **A column that is not in the schema cannot be mapped,** whether the engine or the consumer proposes it.
-* **Consequences:**
-  * A smaller schema, a smaller result and no status to explain.
-  * A consumer cannot keep their old ids by mapping a source column to the primary key; that use of D10's "add it by hand" is gone, and would need a new decision.
-  * A target column that looks forgotten is simply one the engine cannot load. The result no longer says which ones.
-  * Another adapter decides for itself which of its columns to offer.
+**Status: in force** (field names renamed by ADR-29).
 
-* **Amendment (2026-11-10): array columns are left out too.** Item 1 also leaves out the array columns (a column whose cells hold a list, such as PostgreSQL's `integer[]`). The adapter reports them as their element type, so the core would check a list against a scalar limit and fail; until arrays are read properly (a limit for each element), a mapping to one stops with `target_column_not_in_schema`, like any column that cannot be loaded, and the other columns of the table load as usual. Found by the PostgreSQL audit.
+- **Led to it:** `matches` was a Hash keyed by target column while `unmatched_target_columns` was a list of
+  `{name:, metadata:}`: one concept, two shapes.
+- **Decision:** both are lists in table order, and each entry names its target column in a field.
+- **Led to:** consumers read a match with `matches.find { |match| match[:target_column_name] == "email" }`. The
+  `mapped_columns` input stays a Hash keyed by target column, because the consumer writes one entry for each target.
 
-* **Amendment to ADR-19 (2026-10-18): the source reader checks the header.** `Source::CsvReader#headers` is the one way to get the column names: it reads the first line only, keeps the real names, and raises `source_empty`, `source_header_blank` or `source_header_duplicated` (the last two together in one `InvalidHeaderError`). The reader is part of the core, so ADR-19's rule that the core does all validation holds. The header stage and the value stage both read the header through it, so a repeated or blank column name stops the value stage as well, even for a column that is not mapped. This replaces ADR-14's rule that the value stage trusts the header stage, for the header only. A row with more cells than the header also stops the read, with `source_row_too_long` and the line (smarter_csv `missing_headers: :raise`): such a row is usually a broken file, for example an unquoted comma that shifts the cells after it, and the extra cells would otherwise be dropped without a word. A row with fewer cells is filled with empty values.
-* **Amendment to ADR-19 (2026-11-24): the errors of the source reader are one class, `Source::Error`.** *Supersedes the names `EmptySourceError`, `InvalidHeaderError` and `MalformedSourceError` in the amendment above.* A source file that cannot be used raises `Source::Error`, and the cases are told apart by their code: `source_empty`, `source_header_blank` (field `position`), `source_header_duplicated` (field `source_column_name`), `malformed_row` and `source_row_too_long` (field `line`). The three classes had the same shape, nothing in the library rescued them by name, and each case already has a stable code, so the class added nothing the code did not say. A consumer who wants to handle one case reads `error.codes`. The `line` reader of `MalformedSourceError` is removed; the line is a field of the entry. A source object that lacks `read`, `rewind` or `seek` is a mistake in the call, not in the data, so it raises a plain `ArgumentError` that names every missing method, and `UnsupportedSourceError` and its codes `source_io_missing_*` (item 12 of ADR-17 mentions them) are removed.
+---
 
-### ADR-23: One Repository Folder; Each Adapter Is a Gem That Carries the Core
-* **Status:** Accepted (2026-11-03). **Supersedes ADR-16 item 1** ("two gems from one repository: a core gem and an adapter gem that depends on it") and the separate distributions of principle 4 in `CLAUDE.md`. The rest of ADR-16 stands: a framework-agnostic core, the adapter contract and the rule that the core never names an ActiveRecord class.
-* **Context:** The core cannot reach any target without an adapter, so nobody can use it alone. Publishing it as a gem of its own, with a version range between the two gems, added a release order and a compatibility range that helped no consumer, who installed only the adapter anyway.
-* **Decision:**
-  1. **One repository folder, one `lib`.** The core is `lib/pipeforge.rb` and `lib/pipeforge/*`. Each adapter is in `lib/pipeforge/adapters/<name>/`. There is one spec suite with one `.rspec`: the specs are in `spec/pipeforge/`, mirroring `lib/pipeforge/` (an adapter's specs are in `spec/pipeforge/adapters/<name>/`), with the helper, the support files and the fixtures in `spec/`.
-  2. **Each adapter has its own gemspec, at the repository root** (a gemspec can list only files below its own folder), named after its gem: `pipeforge-activerecord.gemspec`. The gem carries the core and that adapter's files. A consumer installs one gem; the core is not published on its own.
-  3. **One version for the repository.** Each adapter gem takes `Pipeforge::VERSION`, because it carries the core at that version; the adapter's own version constant is removed.
-  4. **One way to load an adapter.** A consumer loads it with `require "pipeforge-activerecord"` (the file Bundler requires for a gem of that name, `lib/pipeforge-activerecord.rb`). That file loads the core, requires `active_record`, loads the adapter's files and installs the adapter in `TargetAdapter`. There is no second entry file. `lib/pipeforge.rb` loads the core alone and is what the core's specs use.
-  5. **The boundary is enforced by tests.** *(Superseded by ADR-24: no spec checks it.)* A spec loads the core alone (`require "pipeforge"`) in a fresh Ruby process and fails if ActiveRecord or ActiveSupport is loaded; a spec scans the code of the core, outside `lib/pipeforge/adapters/` and not its comments, and fails if it names `ActiveRecord` or `ActiveSupport`. CI has one test step. The suite runs in one process in which the real adapter is installed, so a spec that needs none takes it away for one example.
-* **Consequences:**
-  * No release order and no version range between two gems; one gem to install and to publish for each adapter.
-  * Two adapters installed in one application would each carry the core. It is the same version, so it is harmless, and the single repository version keeps their versions equal.
-  * A core spec no longer runs in a process without ActiveSupport, so it would not notice core code that calls an ActiveSupport method such as `blank?` (the scan finds only the names, not method calls). Review keeps the rest (ADR-24).
-  * Each gemspec lists the core and only its own adapter's folder and entry file (`lib/pipeforge/adapters/<name>/` and `lib/pipeforge-<name>.rb`), so a gem never carries another adapter; a spec checks this with a second, fake adapter.
-  * The adapter's class names do not change (`Pipeforge::ActiveRecordAdapter`, `ActiveRecordModelAdapter`, `ActiveRecordModelRecord`). In the core, each stage keeps its files in a folder named after its entry file and nests its classes under the entry module, so a path always matches a name: `header_analyzer/`, `column_value_analyzer/` and `run_processor/` (`RunProcessor::ChunkProcessor`, `RowCandidate`, `RowTransformer`, `SchemaChecker`, `RunResult`, `ChunkResult`, `FailedRow`). `ColumnLimitsChecker` and `MappedDataValidator` stay at the top because both stages use them.
+## Chapter 4. Where review happens
 
-### ADR-24: The Core's Independence From Database Libraries Is Kept by the Documentation and by Review
-* **Status:** Accepted (2026-11-04). **Supersedes ADR-23 item 5** ("The boundary is enforced by tests"). The rule itself, that the core names no database library, stands (ADR-16, ADR-23).
-* **Context:** The two boundary specs checked an implementation rule, not a behaviour a consumer sees. The scan of the core's code could only find the names it was given (`ActiveRecord`, `ActiveSupport`), so each new database library would need a new name in the list, and it never found a call such as `blank?`. The architecture documents already state the rule, and review can see a core file that names a database library.
-* **Decision:** The core (`lib/pipeforge/*` outside `lib/pipeforge/adapters/`) names no database library. This is stated in `CLAUDE.md`, ADR-16 and ADR-23 and kept by review. No spec checks it.
-* **Consequences:**
-  * A core file that requires or names a database library is no longer caught by the suite.
-  * The integration spec of the entry files (`spec/integration/loading_the_gem_spec.rb`) shows what a consumer sees when it requires the gem of each adapter: it loads with a valid configuration file or with none, and fails to load with an invalid one.
+These three decisions were made in four days and show the design settling on the simplest form.
 
-### ADR-25: The Matches of the Header Result Are a List of Entries, Not a Hash Keyed by Target Column
-* **Status:** Accepted (2026-11-09). **Supersedes the shape of `matches` and of `unmatched_target_columns` in the ADR-12 amendment of 2026-10-23** (`matches` keyed by target column, and `unmatched_target_columns` as `{name:, metadata:}`). The rules of the matching itself stand.
-* **Context:** The header result had two shapes for the same thing, a target column. `matches` was a Hash keyed by the name of the target column, and `unmatched_target_columns` was a list of `{name:, metadata:}`, so the name was a key in one and a field in the other.
-* **Decision:** Both are lists of entries, in table order, and each entry names its target column in a `target_column:` field.
-  * `matches`: `[{target_column:, source_column:, score:, tied_with:, metadata:}]`, one entry for each target column that has a match.
-  * `unmatched_target_columns`: `[{target_column:, metadata:}]`.
-  * `unmatched_source_columns` is unchanged (a list of names).
-  * `mapped_columns`, the input of `analyze_column_values` and `run`, stays a Hash keyed by target column: the consumer builds it, with one entry for each target column.
-* **Consequences:**
-  * The consumer finds the match of a target column with `matches.find { |match| match[:target_column] == "email" }` and no longer indexes `matches` by name.
-  * `Result#to_h` (the one `Data` gives) still returns plain JSON types: a list of hashes is plain JSON.
-  * The README, `overview.md`, `protocols.md` and the specs that read the header result are updated in the same change.
+### ADR-13: An acknowledgement flag is required to build
 
-### ADR-26: The Target Is Named by Its Model Class Name
-* **Status:** Accepted (2026-11-10). **Amends ADR-20**: replaces `target_table:` with `target_model:`, and reverses ADR-20's choice of naming the target by its table.
-* **Context:** ADR-20 named the target by its table so that the core knows no ActiveRecord idea. The engine supports one adapter with one database connection, and for that adapter the model is the real handle: it decides the table, the validations, the enums and the associations. Naming the table left two things undecided: which model to use when several share a table, and which class to use under single table inheritance (ADR-20 listed the first as open).
-* **Decision:**
-  1. **The consumer names the target by the name of its model class**, for example `target_model: "User"` or `"Admin::User"`. The core and the adapter contract (`schema(target_model:)`, `model_adapter(target_model:)`) pass the name through; the core never turns it into a class.
-  2. **The ActiveRecord adapter finds the class among the loaded models, by name,** and never loads one. A name that no loaded, non-abstract model has stops with `active_record_model_not_found` (field `model`).
-  3. **The table is the model's `table_name`.** A model whose table does not exist stops with `target_table_not_found` (field `table`, the model's table). `TargetSchema` keeps `table_name` and `model`, and so do the header result and the other error entries.
-  4. **A class named under single table inheritance is used as named.** There is no choice of a base class and none among unrelated models that share a table.
-* **Consequences:**
-  * A consumer names the class they already know; the scan by table name and its two tie rules are gone.
-  * The core still names no database library or ActiveRecord class: the name is an opaque text to it. A second adapter decides what a model name means for it.
-  * The table check stays, on the model's table, so a model whose migration has not run gives a stable code and not ActiveRecord's raw error.
-  * `README.md`, `overview.md`, `configuration.md`, `protocols.md`, `target-access.md` and the specs that say `target_table:` are updated in the same change.
+**Status: superseded** by ADR-14.
 
-### ADR-27: PostgreSQL Is the Only Target Database of the First Release; SQLite Is Not Supported
-* **Status:** Accepted (2026-11-16). **Supersedes** the "PostgreSQL (first), SQLite" line of the MVP scope.
-* **Context:** SQLite treats the declared size and type of a column as a hint and accepts values the schema forbids (`"abcdef"` in a `varchar(3)`, `99999` in a 2-byte integer, the text `abc` in an integer column). The engine reports what the declared schema forbids, so on SQLite it would refuse rows that the database would load, and the promise of a dry run (what the database will do) would not hold.
-* **Decision:**
-  1. **The first release supports PostgreSQL only.** MySQL stays post-MVP.
-  2. **The specs and the continuous integration run on PostgreSQL only**, so every example runs against a database that refuses what the schema forbids. The adapter specs use two databases, `pipeforge_test` and `pipeforge_test_secondary` (for a model kept in another database).
-  3. **The adapter carries no SQLite-specific rule**: the size reported for an integer is the one ActiveRecord reports.
-* **Consequences:**
-  * A contributor needs a local PostgreSQL to run the specs; CI starts one.
-  * The `sqlite3` gem leaves the Gemfile.
-  * The sample console and its sample database are removed; developer tools are added after the first release.
+- **Led to it:** with names-only ranking, a recommended plan can be wrong, so review mattered. A gate based on
+  confidence tiers was judged complex and unreliable.
+- **Decision:** the Planner returns one JSON draft (findings, draft plan, `acknowledgement_flag`), and the Builder
+  refuses any draft whose flag is not `true`.
+- **Led to:** the flag marked a review the library could not see, and a consumer could set it from code. ADR-14
+  removed it a day later.
 
-### ADR-28: The Engine Reaches the Target Through a Target Class That the Adapter Gem Installs
-* **Status:** Accepted (2026-11-19). **Supersedes** the amendment of ADR-16 (2026-10-17) "how the core finds the adapter" (the core's one door, `TargetAdapter`, and the check that an adapter is installed), and the model adapter of the adapter contract. The rest of ADR-16 and ADR-23 stands.
-* **Context:** The adapter was a shared object with no state, reached through the `TargetAdapter` module, and it handed out a second object, the model adapter, for each model. A consumer installs the adapter gem and nothing else, so the check that an adapter is installed could never help, and the two objects split the schema, the casting and the records of one model between them.
-* **Decision:**
-  1. **The adapter gem installs a target class, once**, with `Pipeforge::Engine.install_target(target_class:)` when its entry file is required. The engine builds one target from it for its target model, with `new(target_model_name:)`. If two adapter gems are loaded, the last one installed is used.
-  2. **A target is one object for one target model.** It answers `schema` (the `TargetSchema`), `cast_value(column_name:, value:)` (a `CastResult`), `build_record(attributes:)`, `preload_parents(records:)` and `transaction(rollback_at_end:)`. The ActiveRecord target is `ActiveRecordTarget`.
-  3. **A record is what `build_record` returns.** It answers `valid?`, `errors` (a Hash keyed by the target column name), `add_error(origin:, code:, message:, target_column_name:)`, `attributes`, `json_attributes` and `load`. The database errors are mapped to codes inside the record, so there is no `map_error`.
-  4. **The check that an adapter is installed is removed**, with the error `target_adapter_not_installed` and the class `TargetAdapterError`.
-* **Consequences:**
-  * The contract is called **the target contract** in the docs, and it is a public API from the first release (ADR-16).
-  * The core still names no database library and no ActiveRecord class (ADR-24).
-  * `CLAUDE.md`, `target-access.md` and `protocols.md` use the new names in the same change.
+### ADR-14: Staged methods; every stage boundary is a contract
 
-### ADR-29: A Name Ends in `_name` and an Object Has No Suffix
-* **Status:** Accepted (2026-11-17). **Renames** the fields that earlier ADRs name (ADR-17, ADR-18, ADR-20, ADR-25, ADR-26): those ADRs keep the field names they used when they were written.
-* **Context:** The same word held a text and an object. `ResolvedMappedColumn` had `source_column` (the text `"Mail"`) next to `target_column` (a `TargetColumn`), and `target_column` meant a text in the header result and an object in the schema checker. A reader had to find the line that made the value to know which it was. The gem is not published, so the public fields can change now.
-* **Decision:**
-  1. **A text that names a column, a table, a model or an association ends in `_name`; an object has no suffix.** A list of names ends in `_names`, and a Hash of objects keyed by their names is `<objects>_by_<key>_name`. `type`, `sql_type`, `code`, `message`, `origin` and `label` are texts but not names of such a thing, so they keep their names.
-  2. **The public fields follow the rule:**
-     * `Engine.new(source_io:, target_model_name:)`.
-     * The entry of `mapped_columns`: `source_column_name:` (with `value_mapping:`).
-     * The header result: `target_table_name`, `model_name`, `unmatched_source_column_names`, and in each entry of `matches` and `unmatched_target_columns` the fields `target_column_name`, `source_column_name` and `tied_source_column_names` (was `tied_with`).
-     * The entries of an error and of a failed row: `target_column_name`, `source_column_name`, `table_name` and `model_name`.
-     * The foreign key in the metadata of a target column: `{association_name:, parent_table_name:}`.
-     * `TargetSchema` has `model_name`.
-  3. **The names in the code follow the same rule.** `target_column` is always a `TargetColumn` and `target_column_name` always a text.
-* **Consequences:**
-  * A consumer who wrote the old field names changes them once; nothing is stored under the old names, because the engine persists nothing.
-  * `README.md`, `overview.md`, `protocols.md` and the specs are updated in the same change. The earlier ADRs are not edited; they are history.
+**Status: in force, partly superseded** (`build_plan` and `dry_run` removed by ADR-17; the staleness rule removed by
+the ADR-18 amendment of 2026-10-25; amended 2026-11-26).
 
-### ADR-30: A Failed Row Shows the Attributes of Its Model Record, as JSON Values
-* **Status:** Accepted (2026-11-17). **Supersedes** the `mapped_values` of the failed row in ADR-17 and its amendments (the row after the column mapping and the value mapping, as text), and ends `RowCandidate`.
-* **Context:** A consumer who reads a failed row wants to know why it failed. The errors are found on what the model record holds: the core checks the schema on the record's attributes, after the model's callbacks, and the model's own errors are about the same values. The text of the file after the mapping could differ from those values (a default filled an empty cell, a callback stripped a value, an integer was cast), so a failed row could disagree with its own errors. `RowCandidate` also repeated `valid?`, `errors` and `load` of the model record, which it wrapped, and kept a list of errors that it replaced twice.
-* **Decision:**
-  1. **`FailedRow(row_number:, attributes:, errors:)`.** `attributes` is what the model record held when the row failed, as plain JSON types, for the columns of the target schema in table order. It is never the raw source row.
-  2. **The model record answers `json_attributes`** next to `attributes`: the same values as plain JSON types. The core checks the schema on `attributes` (the real Ruby values) and shows `json_attributes`.
-  3. **`ChunkProcessor` works on the model record directly.** It builds the record of each row, validates it on the two levels (the record's checks and the core's `SchemaChecker`, each mistake reported once, the model's entry kept), loads it, or builds the `FailedRow`. `RowCandidate` is removed. The schema checks stay in the core.
-* **Consequences:**
-  * A consumer who read `mapped_values` reads `attributes`, with cast values: `4` and not `"4"`, a decimal as a text, a default shown where the cell was empty.
-  * The record contract is `valid?`, `errors`, `attributes`, `json_attributes` and `load`; an adapter answers `json_attributes` too.
-  * `README.md`, `protocols.md` and `target-access.md` are updated in the same change.
+- **Led to it:** one draft mixed names, values and the flag, so the value scan ran before anyone knew whether the
+  column mapping was right, and there was no clear place to see the facts again after an edit.
+- **Decision:**
+  - One method for each stage. A stage is a function of its arguments; the object keeps no stage state between calls.
+  - Calling the next stage is the consumer's review. There is no flag.
+  - Measuring again after an edit is the same method called again.
+  - Every stage takes and returns a named value object with documented fields that converts to plain JSON (`to_h`).
+- **Amendment (2026-11-26):** building the object reads the header and builds the target once, so an unusable header
+  or a missing model is reported by `Migration.new` before any stage, and a bad header stops before the database is
+  asked anything.
+- **Led to:** ADR-17 (one runtime entry point that takes the mapped columns) and ADR-18 (each stage checks its input).
+  The promise of a "hash constructor" for each result was not built; results give `to_h` only.
 
-### ADR-31: The Run Works on the Resolved Mapped Columns
-* **Status:** Accepted (2026-11-18). **Amends** ADR-17 and its amendments about the input of the run.
-* **Context:** The column values stage takes the mapped columns after the engine has checked them and looked up the target column of each entry (`ResolvedMappedColumn`), and carries no schema. The run still took the consumer's plain Hash and the whole `TargetSchema`: the schema checker looked at every column of the table, the chunk processor took the names of the columns a failed row shows from the schema, and the engine replaced the keys of each value mapping in the Hash the consumer had given.
-* **Decision:**
-  1. **`Engine#run` makes the resolved mapped columns** as `analyze_column_values` does and gives them to the run. `RunProcessor`, `RowTransformer`, `SchemaChecker` and `ChunkProcessor` take them, and none takes a schema. The call of `run` does not change: it takes the same `mapped_columns`.
-  2. **The consumer's Hash is not changed.** The keys of a value mapping are turned into text in the resolved column, not in place.
-  3. **The core's schema check covers the mapped columns.** A required column is always mapped (the engine refuses the run otherwise), so the required check is the same. A column of the table that no entry fills is left to the model and the database: if a callback of the model fills it past its limit, the database refuses the write, and the row is a failed row with `origin: :database`.
-  4. **A failed row shows the mapped columns**, in the order of the mapping.
-* **Consequences:**
-  * The two stages take the same input, and the schema stays inside the `Engine`.
-  * `protocols.md` and the README sentence about the failed row are updated in the same change.
-* **Amendment (2026-11-23): a failed row shows every column of its record.** *Supersedes item 4 above.* Item 4 narrowed the failed row to the mapped columns because `ChunkProcessor` no longer knew the schema; it hid a column that an error can be about (a column a callback of the model filled, or one that the database refused), so the consumer read an error whose value was not in the attributes. `FailedRow#attributes` is now `json_attributes` of the model record, as it was in ADR-30: every column of the record, in table order, as plain JSON types, so an unmapped column that holds no value shows as `nil` (the primary key of a row that was not written). `ChunkProcessor.call` no longer takes `resolved_mapped_columns:`, which only gave the names of the columns to show.
+---
 
-### ADR-32: The Columns of a Polymorphic Association Are Described in the Metadata of a Target Column
-* **Status:** Accepted (2026-11-18). **Adds** a field to the metadata of a target column (ADR-18 amendments, ADR-22).
-* **Context:** A polymorphic `belongs_to` uses two columns, the id of the parent and the name of its class, and the parent can be of different classes. The schema could not describe it as a foreign key, which needs one parent table, so its two columns looked like unrelated columns (an integer and a string). A mapping screen could not tell that they belong together, or what the type column must hold, and the consumer could not decide what to change in the source file.
-* **Decision:**
-  1. **`TargetColumn` has a field `polymorphic`:** `nil`, or `PolymorphicColumn(association_name:, role:)` for the id column (`role: "id"`) and the type column (`role: "type"`) of a polymorphic association. `foreign_key` stays `nil` for both.
-  2. **The ActiveRecord adapter fills it** from the polymorphic `belongs_to` associations of the model: the foreign key column is the id and the foreign type column is the type.
-  3. **The header result shows it** in the metadata of the column: `polymorphic: nil` or `{association_name:, role:}`.
-* **Consequences:**
-  * A screen can say that a column is the type of an association and goes with its id column. The list of the classes that may be stored is not part of it, because ActiveRecord accepts any class name.
-  * `README.md` and `protocols.md` are updated in the same change.
+## Chapter 5. Foreign keys without lookups
 
-### ADR-33: The Model Record Holds One Error for Each Column, and the Target Adds the Errors of a Value It Cannot Give the Record
-* **Status:** Accepted (2026-11-19). **Supersedes** the merge of the model's errors and the schema's by code in ADR-30, and the codes `value_not_json` and, for the model, `value_not_allowed`.
-* **Context:** A value the record cannot hold (an enum label the model does not know, a text that is not JSON, a polymorphic type that names no model) was kept apart by the target and turned into an error by the record later, and the model's errors and the schema's were merged by column and code in two places. A column could still end with several errors, and a bad polymorphic type raised `NameError` out of the preload and the validation, which aborted the run.
-* **Decision:**
-  1. **The model record holds its errors in a Hash keyed by the target column name**, in the order they were added, and `add_error(origin:, code:, message:, target_column_name:)` keeps the first error of a column. The record as a whole (no column) has at most one. The model's errors (`valid?`) and the core's schema errors are added through it, so there is one rule in one place.
-  2. **`build_record` adds the errors of the values it cannot give the record**, with one code, `value_not_accepted`, and a message that says which kind it is (an enum label, a text that is not JSON, a polymorphic type that names no model). The record is built from the values it can take, so neither the preload nor the validation can raise on the others. A type names a model when `safe_constantize` gives a class below `ActiveRecord::Base`, which is how ActiveRecord reads it.
-  3. **`valid?` does not clear the errors**, and a refused `load` replaces them with the database's entry.
-  4. **A failed row has at most one error for each column**, and its `attributes` are what the record holds: a value the record was not given is not in them.
-* **Consequences:**
-  * One bad cell is one failed row. A bad polymorphic type gives two entries, one for the type (`value_not_accepted`) and one for the id column (`parent_missing`, from the model).
-  * The record contract is `valid?`, `errors` (a Hash), `add_error`, `attributes`, `json_attributes` and `load`.
-  * `protocols.md` and `target-access.md` are updated in the same change.
+### ADR-15: Foreign keys are plain columns; lookup deferred; rows are saved through the model
 
-### ADR-34: Every Error of a Row Is Built by One Catalog, a Hash of Functions Keyed by Code and Kind, with a Promised Shape
-* **Status:** Accepted (2026-11-20). Extends ADR-33.
-* **Context:** The sentences of a row's errors were written in four classes (the schema checker, the limits checker, the target and the model record), each building its own Hash, and the errors of the model and of the database carried ActiveRecord's own text. The same code had different wording at different levels, an error had no facts a screen could use, a value the record could not hold was shown nowhere but in a message, and nothing said what an error looks like.
-* **Decision:**
-  1. **One Hash, `Pipeforge::ErrorCatalog::ERRORS`, keyed by the code and its kind joined** (`:value_out_of_range_bytes`, or the code alone when it has no kind). The value of a key is a function that takes `origin:`, `target_column_name:`, the failed `value:` and the facts its sentence uses, as keywords, and returns the error as a Hash with `origin`, `code`, `kind`, `target_column_name`, `message`, `details` and `value`. Each function lists every fact it accepts, so Ruby refuses a call that misses one or names one it does not know.
-  2. **A component that finds a mistake calls the function and gives what only it knows**: where it found the mistake (`origin`) and the failed value. Nothing is added after the call. Every error of a failed row has seven keys: `origin`, `code`, `kind`, `target_column_name`, `message`, `details` and `value`.
-  3. **The message is always ours**, `"<column>: <sentence>"` (the sentence alone when there is no column). The text of the model or of the database is the fact `native_message`, and a few sentences end with it in brackets.
-  4. **The origin and the failed value are required keywords of every function and are in the error**, in JSON types (the cast value, or the value as given when it cannot be cast), and `nil` when there is none. A value the record could not hold is not in the failed row's attributes, so this is where it is shown.
-  5. **A component is verified by comparing its error with the catalog's call for the same input**, so each sentence is written once and tested once, in the catalog's own spec.
-* **Consequences:**
-  * `ColumnLimitsChecker` knows its column and returns the catalog's error (or nil); its `Violation` is removed.
-  * The record contract is `add_error(error:)`, with an error built by the catalog.
-  * The raised data errors (the mapped columns, the source file, the target) have their own fields and are not in the catalog yet.
-  * `README.md`, `protocols.md` and `target-access.md` are updated in the same change.
-* **Amendment (2026-11-21): the catalog gives an object, and only the catalog can make it.** *Supersedes "returns the error as a Hash" in item 1.* The functions of `ERRORS` return an `ErrorCatalog::ColumnError`, a Data object with the same seven fields (it is about a column, whose name is nil for the record as a whole). The class cannot be named or built outside the module (`private_constant` and a private `new`), and `ErrorCatalog.error?(candidate:)` is how another class asks whether an object is one. `add_error(error:)` takes only that object and raises an `ArgumentError` for anything else. A failed row holds its errors as these objects, and `FailedRow#to_h` gives them as Hashes with the seven keys, as the other results give their plain form with `to_h`. Every error that the model reports carries the model's own text as the fact `native_message`, as the errors of the database do. Ruby's reflection can get around the privacy, so it stops what ordinary code can do and no more.
+**Status: in force** (item 2 narrowed by ADR-17 to allow a future batch path; amended 2026-10-23).
 
-### ADR-35: One Gem With Its Adapters; a Registry Loads the One the Settings Name
+- **Led to it:** the consumer already edits value mappings, so a name in the file (`"Acme Corp"`) can be mapped to the
+  id of its parent row (`42`) with no new feature. The library cannot create a missing parent, so a failed lookup is
+  an error whichever way it is done. The lookup added convenience, not capability, and it was the only part besides
+  the loader that read target rows.
+- **Decision:**
+  - A foreign key column holds the parent's primary key; there is no lookup and no resolver.
+  - Rows are saved through the model, so its validations run, including the check that a required parent exists.
+  - The header result describes a foreign key from metadata only: the association and the parent table.
+- **Led to:** ADR-03, ADR-04 and ADR-07 lost their purpose. The row-access boundary narrowed: only the loader writes
+  rows, and the model's own validations read the parents and the values they check.
+- **Deferred:** lookup by a parent column, creating missing parents, bulk loading.
 
-* **Status:** Accepted (2026-11-27). **Supersedes ADR-23** (each adapter is a gem that carries the core).
-* **Context:** A gem for each adapter means a gemspec and a release for each, and an application with two adapters installs the core twice. With one adapter and nothing released, changing the layout costs little. ActiveRecord ships its database adapters in one gem, keeps a registry of them and does not depend on their drivers.
-* **Decision:**
-  1. **One gem, `pipeforge`,** with the core and every adapter. One gemspec, one version. The library of an adapter is not a dependency of the gem.
-  2. **`AdapterRegistry::ADAPTERS` is a constant that holds, for each adapter name, its target class name and its file.** `resolve(name:)` requires the file and gives the class. There is no way to add an adapter at run time.
-  3. **The setting `engine.target.adapter` names the adapter** (default `activerecord`). A name the registry does not have is a mistake in the configuration.
-  4. **The adapter is resolved and installed when the gem is required,** after the settings are read, not at first use: there is nothing to wait for, so a missing library or a version out of range stops the application as it boots. A later `Configuration.load` does not change the installed adapter.
-  5. **The adapter's entry file states the version range of its library** (`gem "activerecord", ">= 8.0", "< 9"`), then requires it. A `LoadError` is raised again naming the adapter.
-  6. **An adapter's files touch its library only inside methods,** never while they are loaded, because in Rails the gem is required during boot.
-* **Consequences:**
-  * The core holds the adapter's name, class name and file path, as text. It still names no ActiveRecord class in code that runs.
-  * The core can no longer be loaded without the library of an adapter.
-  * The application lists the library itself; a Rails application has it.
-  * **Open:** whether the name `pipeforge` is free on RubyGems, and whether other gems may add adapters.
+---
 
-### ADR-36: The Entry Point Is `Pipeforge::Migration`, and the Settings Sections Are at the Top of the File
+## Chapter 6. The core, the adapter and the package
 
-* **Status:** Accepted (2026-11-28). Amends the name `Engine` in the earlier decisions, which keep it as written, and the `engine:` key of the settings file.
-* **Context:** The product is a library that its user drives step by step, with a review between the steps, not an engine that runs by itself; in Rails, "engine" also means a mounted application. Nothing is released yet, so a rename breaks no user.
-* **Decision:**
-  1. **`Pipeforge::Engine` is renamed to `Pipeforge::Migration`.** One object is one migration of one source into one target model.
-  2. **`config/pipeforge.yml` has no `engine:` key.** Its sections (`execution`, `recommendation`, `target`) are its top-level entries, and an entry that is not a known section is a mistake in the file.
-* **Consequences:**
-  * Pipeforge is described as a relational data migration library.
-  * "Migration" in a Rails application usually means a change of the database schema. The class is under the `Pipeforge` module, so the code does not clash; the documents say which they mean.
+This chapter took five decisions to get right. The goal stayed the same: keep the core free of any database library
+so that a second ORM could be added. The form changed four times.
+
+### ADR-16: A framework-agnostic core; one distribution per adapter
+
+**Status: partly superseded.** Item 1 (two gems) by ADR-23 then ADR-35; the 2026-10-17 amendment (`TargetAdapter`) by
+ADR-28. The rule that the core never names an ActiveRecord class stands.
+
+- **Led to it:** ADR-11 made the library use ActiveRecord, but Sequel or another ORM might follow.
+- **Decision:** two gems from one repository, a core gem (`pipeforge`) and an adapter gem (`pipeforge-activerecord`).
+  The adapter owns the schema, the loader, transactions and the mapping of database errors.
+- **Amendments (2026-10-17):** the core reaches the adapter through a module, `TargetAdapter`, which the adapter gem
+  installs; the two gems live in two folders.
+
+### ADR-19: The source reader owns the source
+
+**Status: in force, amended** (2026-10-18, 2026-11-24); its fingerprint parts were removed on 2026-10-25.
+
+- **Led to it:** the three stages each read the file and would each repeat the reading rules.
+- **Decision:** one class for each source format (`Source::CsvReader`) reads the file and gives the core the header
+  names and the rows. Adapters give access to data and never validate; every check stays in the core.
+- **Amendments:**
+  - *2026-10-18:* the reader checks the header (empty file, blank or repeated names) and stops on a row with more cells
+    than the header, because that is usually a broken file whose extra cells would otherwise vanish silently.
+  - *2026-11-24:* the three source error classes become one, `Source::Error`, told apart by code; a source object
+    without `read`, `rewind` or `seek` is a plain `ArgumentError`.
+
+### ADR-23: One repository folder; each adapter is a gem that carries the core
+
+**Status: superseded** by ADR-35.
+
+- **Led to it:** nobody can use the core without an adapter, so publishing it alone added a release order and a
+  version range that helped no one.
+- **Decision:** one `lib`, one spec suite, one gemspec for each adapter, carrying the core.
+
+### ADR-24: The core's independence is kept by review
+
+**Status: in force.** Supersedes ADR-23 item 5.
+
+- **Led to it:** two specs enforced the boundary: one loaded the core alone, one scanned the core's code for the words
+  `ActiveRecord` and `ActiveSupport`. They checked an implementation rule, not something a consumer sees, and the scan
+  could not find a call such as `blank?`.
+- **Decision:** the rule stands, and the documentation and code review keep it. No spec checks it.
+
+### ADR-28: The engine reaches the target through a target class
+
+**Status: in force** (the method is `Migration.install_target` since ADR-36).
+
+- **Led to it:** the adapter was a shared object behind the `TargetAdapter` module, and it handed out a second object
+  (a "model adapter") for each model, so the schema, the casting and the records of one model were split between two
+  objects. The check that an adapter is installed could never fail for a consumer.
+- **Decision:** the adapter installs one **target class**. Each migration builds one target for its model. This is
+  the **target contract**, a public API from the first release:
+  - a target answers `schema`, `cast_value(column_name:, value:)`, `build_record(attributes:)`,
+    `preload_parents(records:)` and `transaction(rollback_at_end:)`;
+  - a record answers `valid?`, `errors`, `add_error`, `attributes`, `json_attributes` and `load`.
+- **Led to:** the `target_adapter_not_installed` error and its class are gone.
+
+### ADR-35: One gem with its adapters; a registry loads the one the settings name
+
+**Status: in force.** Supersedes ADR-23.
+
+- **Led to it:** a gem for each adapter means a gemspec and a release for each, and two adapters in one application
+  would install the core twice. ActiveRecord itself ships its database adapters in one gem with a registry.
+- **Decision:**
+  - One gem, `pipeforge`, with the core and every adapter. The adapter's library is not a dependency of the gem.
+  - `AdapterRegistry::ADAPTERS` maps each adapter name to its target class and file.
+  - The setting `target.adapter` (default `activerecord`) names the adapter, which is loaded when the gem is
+    required, so a missing library stops the application at boot.
+  - The adapter's entry file states its library's version range (`activerecord >= 8.0, < 9`).
+  - An adapter touches its library only inside methods, never while it loads.
+- **Led to:** the first release's packaging. Still open: whether other gems may add adapters.
+
+---
+
+## Chapter 7. One runtime entry point
+
+### ADR-17: One runtime entry point; checkpoints; dry run and run share one path
+
+**Status: in force, heavily amended** (2026-10-29, 2026-11-02 twice). Supersedes ADR-13 and parts of ADR-14.
+
+- **Led to it:** a separate `build_plan` step added a stage the consumer could not act on, because the header and
+  value results already show the plan. A large file that fails part way needs a way to continue.
+- **Decision (original):** `run(mode:, ...)` with `mode` `:dry_run` or `:run`. Check the input first and report every
+  error at once. A dry run and a run share one code path and differ only in their transactions, so they report the same
+  failures. Each error has a code that names a subject and what is wrong with it.
+- **Amendment of 2026-10-29: build the run in layers, the validation layer first; the engine writes no file.**
+  - `run` takes the same `mapped_columns` as the column values stage and nothing from an earlier stage.
+  - The `failed_rows:` and `report:` IO arguments are removed: each chunk's result goes to the consumer's block, and
+    what to do with failed rows is the consumer's choice.
+  - Each row is checked on two levels: the model's own `valid?` through the adapter, then the core's schema checks
+    (`SchemaChecker`) on the values the record holds after the model's callbacks.
+  - The parents of a chunk are preloaded once.
+  - `offset` is the number of data rows to skip; byte offsets are dropped (the CSV reader gives none).
+- **Amendment of 2026-11-02: rows are written one at a time; transactions come from the target.**
+  - A row that passes is written before the next row is looked at, in its own transaction (`requires_new`: a real
+    one, or a savepoint inside a dry run's), with `save!(validate: false)`.
+  - A row the database refuses is undone alone and becomes a failed row with `origin: :database`, and the run goes on.
+  - The dry run wraps the whole run in `transaction(rollback_at_end: true)`.
+  - Because rows are written as they pass, two rows of the file with the same unique value are now caught.
+  - The error field `stage` is renamed `origin` (`schema`, `model`, `database`).
+- **Amendment of 2026-11-02: `limit` is removed; `chunk_size` is an argument.**
+  - Nobody asks for "only n rows of a CSV", and a resume needs only `offset`.
+  - `mode`, `offset` and `chunk_size` are checked together. A wrong one is a plain `ArgumentError` listing each.
+    Before this, a typo such as `:dryrun` ran as a real run and wrote to the database.
+  - Configuration file mistakes become plain `ArgumentError` too, and the eight codes of `ConfigurationError` are
+    removed: a mistake in what the consumer wrote is not data their program reacts to.
+- **Cast behaviour (accepted):** ActiveRecord casts `"abc"` in an integer column to `0`, and the row loads. The adapter
+  doesn't reject it, because rejecting it would make the dry run report something a real run would not do. The
+  column values stage shows what each value becomes (`casted_to`) so a person sees it first.
+- **Deferred:** the batch strategy (`insert_all!`, `strategy: auto | batch | per_record`, `skip_callbacks`), the dry
+  run's `lock_timeout`, and a checkpoint written by the library. The consumer keeps the last row number of each chunk
+  instead.
+
+---
+
+## Chapter 8. Each stage checks its input against the current truth
+
+ADR-18 collected more amendments than any other decision. Each of them came from looking at a stage from the
+consumer's side.
+
+### ADR-18: Stage input is validated against the current file and schema; types come from the schema
+
+**Status: in force, amended** (20 amendments, 2026-10-21 to 2026-11-24).
+
+- **Led to it:** each request builds a new migration, so a stage's input is a Hash that the consumer may have edited,
+  stored, or produced with an older version. The library must not trust types or facts sent back to it.
+- **Decision:** the consumer sends state only (source column, value mapping). Types, limits and every fact are read
+  again on each call. Unknown keys are rejected. Every stage uses one shared check.
+
+The amendments, grouped by what they settle:
+
+| Topic | What the amendments decided | Dates |
+|---|---|---|
+| Fingerprints | Removed. A stage compared fingerprints of the file and the schema with an earlier result, which forced a consumer who wanted only `run` through the other stages. The stages became independent public calls. | 2026-10-25 |
+| The shape of `mapped_columns` | Keyed by target column; each entry has `source_column_name:` and an optional `value_mapping:`. Written with Symbols, a String key is read as the Symbol, so a mapping read back from JSON works. A wrong shape (an unknown key, an entry that is not a Hash) is an `ArgumentError`; a mistyped `value_mapping` key was silently ignored before. One source column may feed several targets. The consumer's Hash is never changed. | 10-21, 10-23, 10-24, 11-13, 11-24 |
+| Data mistakes in the mapping | Four codes, all reported together: `target_column_not_in_schema`, `column_missing_source_column`, `mapped_column_not_in_file`, `required_column_unmapped`. | 10-23, 11-24 |
+| What `required` means | After two reversals: a column is required when it is NOT NULL and has no default in the table or the model. The timestamps that a model fills itself count as a default, so a consumer never invents a source column for `created_at`. The model's presence validations are not consulted. | 10-23 (twice), 10-24 (twice) |
+| Where types come from | The model's attribute types (`type_for_attribute`), so an `attribute` override counts. | 10-23, 10-24 |
+| How a value is judged | The adapter casts it the way the model would (`cast_value`), and one class, `ColumnLimitsChecker`, checks the cast value against the column's limits. The run's `SchemaChecker` uses the same class, so the two stages can't disagree on a limit. The core's own patterns for numbers, dates and booleans (`TypeChecker`) are removed. | 10-29, 11-12, 11-13 |
+| Integers and floats | Unsigned integers are handled (`unsigned`, later `is_signed`: `true`, `false`, or `nil` for a column with no sign). Floats respect their size; `1e9999` is infinity and out of range. A decimal is rounded to its scale before its digits are counted, as the database does. | 10-29, 11-15 |
+| Every distinct value is kept | The column values stage reads row by row and keeps every distinct value; the 1,000-value cap and the `source` settings section are removed. A value missing from a list can't be mapped. | 11-02 |
+| Stage name | "Value stage" becomes the **column values stage** (`analyze_column_values`, `ColumnValueAnalyzer`). | 11-02 |
+| The listed values | Each distinct value has `value` (the text of the file), `count`, `mapping_applied`, `mapped_value` and `casted_to` (what the model makes of it, in JSON types), and `reason` when it doesn't fit. `type_compatibility` gives way to `compatible_count` and `incompatible_count`. | 11-12, 11-13 (twice) |
+| JSON columns | A text in a json or jsonb column is decoded as JSON, so the column stores the object and not a quoted string. A text that is not JSON can't be cast. | 11-12 |
+| Enums | An enum column is a set of labels. The stored numbers are not accepted, in both stages, with the same code. | 11-15 |
+| Small renames | `columns` → `column_summaries`; `source_identifier` removed from the results. | 11-15, 11-23 |
+
+---
+
+## Chapter 9. Naming the target
+
+### ADR-20: The target is a table name
+
+**Status: superseded** by ADR-26 (its 2026-11-25 amendment, the code `model_not_found`, still holds).
+
+- **Led to it:** a model class is an ActiveRecord idea; every database library has tables.
+- **Decision:** the consumer names the table; the adapter finds a model for it.
+- **Led to:** two open questions: which model to use when several share a table, and which class under single-table
+  inheritance. ADR-26 answered both by reversing the decision.
+- **Amendment (2026-11-25):** the code for a model that is not found is `model_not_found`, without an adapter
+  prefix, because every ORM adapter has the concept of a model.
+
+### ADR-26: The target is named by its model class
+
+**Status: in force.**
+
+- **Decision:** `target_model_name: "Employee"`. The adapter finds the loaded class by name and never loads one
+  itself. A class under single-table inheritance is used as named. A missing table is `target_table_not_found`.
+- **Led to:** the consumer names the class they already know. In Rails development, where models load on first
+  reference, the consumer must refer to the class before creating the migration.
+
+---
+
+## Chapter 10. Settings
+
+### ADR-21: The settings file is found by convention
+
+**Status: in force** (the `engine:` key removed by ADR-36).
+
+- **Led to it:** a path that every consumer passes is not a choice anyone makes usefully. RSpec and Bundler find their
+  files by name and place.
+- **Decision:** the file is `config/pipeforge.yml` relative to the working directory. A missing file is not an error:
+  every setting has a default. The settings are read once, when the gem is required, so a bad file stops the
+  application at boot.
+- **Led to:** one configuration per process. A misspelled file name is silently ignored, which is the accepted cost of
+  "no file means defaults".
+
+---
+
+## Chapter 11. What the schema offers
+
+### ADR-22: The schema holds only the columns that can be given a source column
+
+**Status: in force, amended** (2026-11-10).
+
+- **Led to it:** the core only needs the columns it can match and load. Listing the others with a status only echoed
+  knowledge of one adapter.
+- **Decision:** the adapter leaves out the primary key, the columns the model ignores and generated columns.
+  Timestamps stay.
+- **Amendment (2026-11-10):** array columns are left out too. The PostgreSQL audit found that an `integer[]` column
+  crashed both stages, because the adapter reports it as `integer` and the integer check was given an Array.
+- **Led to:** a consumer can't keep the ids of the old system by mapping a source column to the primary key.
+
+### ADR-32: Polymorphic association columns are described
+
+**Status: in force.**
+
+- **Led to it:** a polymorphic `belongs_to` uses an id column and a type column. Without a description, a mapping
+  screen could not tell that they go together.
+- **Decision:** `TargetColumn` has `polymorphic`: `nil` or `{association_name:, role:}` with role `"id"` or `"type"`.
+
+---
+
+## Chapter 12. What a result looks like
+
+### ADR-29: A name ends in `_name`, an object has no suffix
+
+**Status: in force.**
+
+- **Led to it:** the same word held a text and an object: `source_column` was the text `"Mail"` next to
+  `target_column`, a `TargetColumn` object. A reader had to find the line that made a value to know which it was.
+- **Decision:** a text that names a column, table, model or association ends in `_name`; a list of names ends in
+  `_names`. The public fields follow: `target_model_name:`, `source_column_name:`, `tied_source_column_names`,
+  `unmatched_source_column_names`.
+
+### ADR-30: A failed row shows the attributes of its model record
+
+**Status: in force** (its narrowing to mapped columns by ADR-31 item 4 was undone by ADR-31's amendment).
+
+- **Led to it:** a failed row showed the mapped text of the file, but the errors were found on what the record holds
+  after casting, defaults and callbacks. A failed row could disagree with its own errors. A wrapper class,
+  `RowCandidate`, repeated the record's methods.
+- **Decision:** `FailedRow(row_number:, attributes:, errors:)`, where `attributes` is the record's values as JSON
+  types. `RowCandidate` is removed.
+
+### ADR-31: The run works on the resolved mapped columns
+
+**Status: in force, amended** (2026-11-23).
+
+- **Decision:** `run` resolves the mapped columns as the column values stage does (`ResolvedMappedColumn`), and the
+  run's parts take those instead of the whole schema. The core's schema checks cover the mapped columns.
+- **Amendment (2026-11-23):** a failed row shows every column of the record again, not only the mapped ones, because
+  an error can be about a column that a callback filled.
+
+---
+
+## Chapter 13. Errors a consumer can build on
+
+### ADR-33: The model record holds one error for each column
+
+**Status: in force.**
+
+- **Led to it:** a value the record can't hold (an unknown enum label, a text that is not JSON, a polymorphic type that
+  names no model) was set aside and turned into an error later, and errors were merged by column and code in two
+  places. A bad polymorphic type raised `NameError` and aborted the whole run.
+- **Decision:**
+  - The record keeps its errors in a Hash by column, and the first error of a column wins.
+  - `build_record` doesn't give the record a value it can't hold; it adds `value_not_accepted` instead, so neither the
+    preload nor the validation can raise on it.
+  - One bad cell is one failed row.
+
+### ADR-34: Every error of a row is built by one catalog
+
+**Status: in force, amended** (2026-11-21).
+
+- **Led to it:** a row's error sentences were written in four classes, the same code had different wording at
+  different levels, and the text of ActiveRecord or the database was passed through as the message.
+- **Decision:**
+  - One Hash of functions, `ErrorCatalog::ERRORS`, keyed by code and kind (`:value_out_of_range_bytes`).
+  - Every error has seven fields: `origin`, `code`, `kind`, `target_column_name`, `message`, `details` and `value`.
+  - The message is always the library's own. The model's or database's text is the fact `native_message`.
+  - A component's spec compares its error with the catalog's call, so each sentence is tested once.
+- **Amendment (2026-11-21):** the catalog returns a `ColumnError` object that only the catalog can build
+  (`private_constant`, private `new`). `add_error` refuses anything else.
+
+---
+
+## Chapter 14. One database
+
+### ADR-27: PostgreSQL only for the first release
+
+**Status: in force.**
+
+- **Led to it:** SQLite treats a column's declared size and type as a hint. It accepts `"abcdef"` in a `varchar(3)`
+  and `abc` in an integer column. Pipeforge reports what the declared schema forbids, so on SQLite it would refuse rows
+  that SQLite would load, and the dry run would no longer tell the truth.
+- **Decision:** PostgreSQL only. The specs and CI run on PostgreSQL with two databases (`pipeforge_test` and
+  `pipeforge_test_secondary`). MySQL stays post-MVP.
+- **Led to:** the sample console built on SQLite was removed, and so was the adapter's SQLite-specific integer rule.
+
+---
+
+## Chapter 15. The name
+
+### ADR-36: The entry point is `Pipeforge::Migration`
+
+**Status: in force.**
+
+- **Led to it:** "engine" promises something that runs by itself, and in Rails it also means a mounted application.
+  Pipeforge is a library its user drives step by step, with a review between the steps. Nothing was released, so a
+  rename broke no user.
+- **Decision:** `Pipeforge::Engine` becomes `Pipeforge::Migration`. One object is one migration of one source into
+  one target model. The settings file loses its `engine:` key, and its sections are at the top level.
+- **Led to:** "migration" in Rails usually means a schema change. The class is under `Pipeforge`, and the documents
+  say which meaning they use.
+
+---
+
+## Decided, not built
+
+These were decided or promised by a decision above, and are not in the first release. Each one is on the
+[roadmap](../roadmap.md).
+
+| Decision | What is not built |
+|---|---|
+| ADR-12 | Synonyms and per-column aliases set by the consumer; the settings file refuses `synonyms` and `column_aliases` as unknown settings. The safe value-mapping suggestions. |
+| ADR-14 | A constructor that builds a result back from its Hash. Results give `to_h` only. |
+| ADR-15, ADR-17 | Lookup of a parent by another column, creating missing parents, batch loading (`insert_all!`, a load strategy, `skip_callbacks`), the dry run's lock timeout, a checkpoint written by the library. |
+| ADR-35 | Adapters added by other gems. The registry is a fixed list. |
