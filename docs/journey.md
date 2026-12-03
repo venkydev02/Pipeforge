@@ -1,11 +1,11 @@
 # The journey: from an idea to the first release
 
-This is the story of how Pipeforge was built, from the first commit on 8 October 2026 to the release workflow on
-30 November 2026: 37 commits, pull requests #2 to #32, and 36 recorded decisions. It is written for engineers who
-review the work and want to see the engineering: what was tried, what was changed and why, what was hard, and how the
-quality was kept.
+This is how Pipeforge came to be. I made the first commit on 8 October 2026 and added the release workflow on
+30 November 2026. In between there were 37 commits, pull requests #2 to #32, and 36 recorded decisions. I wrote it for
+engineers who review the work and want to see what I tried, what I changed and why, what was hard, and how I kept the
+quality up.
 
-The decisions themselves are told in [the decisions](decisions/adrs.md). This page is about how they came about.
+The decisions themselves are in [the ADRs](decisions/adrs.md). This page is about how they came about.
 
 ## Words used here
 
@@ -16,21 +16,204 @@ The decisions themselves are told in [the decisions](decisions/adrs.md). This pa
   **value mapping** that rewrites values (`"Left" => "inactive"`).
 - **Dry run:** the whole run inside a transaction that is rolled back.
 - **Failed row:** a row that wasn't loaded, with its row number and errors.
-- **Adapter:** the part that talks to one database library; the **core** is everything else.
+- **Adapter:** the part that talks to one database library. The **core** is everything else.
 - **ADR:** an architecture decision record. Pipeforge has ADR-01 to ADR-36 in [`decisions/adrs.md`](decisions/adrs.md).
 - **Review file:** a local Markdown file that lists the cases a spec must cover, agreed before the spec is written.
 - **Mutation check:** breaking a copy of the code on purpose, one small change at a time, to see whether a spec notices.
 
-## The problem
+## Where it started
 
-A team receives a CSV export from another system and has to load it into a table of their Rails application. Before
-any row is loaded, someone has to answer four questions: which column is which, which values won't fit, which cells
-hold a name where the table needs an id, and which rows will fail. Usually a developer finds out by reading the
-schema and the model and running a script until it stops complaining. The answers stay in that developer's head, and
-the person who understands the data has to ask for them.
+The journey started with a hunger to build something that solves a real problem, to feel what it is like to give
+someone a medicine for their pain, and to get into open-source programming.
 
-Pipeforge's goal was **minimal consumer effort**: the consumer says how a migration should behave, and the library does
-the schema discovery, checks the data and loads it, and hands back every answer as data a screen can show.
+Before that, I was strengthening my fundamentals. I wanted a better mental model, so that I would be confident in what
+I was building, why I chose something, and what the factors behind that choice were. I wanted to become an engineer who
+solves problems in a pragmatic way. So I started with how a computer works: how the OS works and what it can do, and
+what a program, a process, RAM and a hard disk are. Then I learnt how the internet works, and through that, protocols
+and boundaries.
+
+This taught me that the same patterns and solutions show up in different places. CPU scheduling relates to load
+balancing, for example. It looks like the same idea, and it solves a problem in a different place. This is where I
+understood that programming is not about inventing new things. It is about finding the pattern and using it for our
+needs.
+
+## The pain
+
+One day I was thinking about the pain points of my previous role, and I found an interesting one in my migration work.
+
+My day went in a loop. I got the source data from the customer and analysed it entity by entity: the volume, and how
+compatible it was with the target entity. I did that with one-off scripts, by trial and error. After the first
+analysis, I shared the findings with the customer support person. They talked to the customer and came back, and we
+went back and forth until everything was unblocked. Then I set the ETA with the customer, based on the volume. After
+the migration, I was the one who supported the post-go-live data discrepancies, and who made sure the customer didn't
+feel they were using the product badly because of their data.
+
+The same problems came up in almost every analysis:
+
+- matching columns by their names
+- enum labels that differ between the source and the target
+- values that break a column's limits
+- blind lenient casting (`N/A` quietly loaded as `0`), which led to the customer coming back and asking why a value
+  looked the way it did
+- trial and error in real production, and then fixing those scripts
+
+So I thought about a migration engine that does all of this by itself, with minimal human interaction. I wanted its
+results to be read by the customer support team, who know the source data. Not by a fellow developer, who needs the
+support team to explain the data and causes the back-and-forth.
+
+I had built features and refactored codebases in my previous work, but I had never built a serious project from
+scratch. That meant a lot of failures, and those failures are most of what I learnt from this project.
+
+## The first design, and the split
+
+My first commits were documents, not code: an architecture overview, an MVP scope, and eleven ADRs. The idea was
+simple. The consumer gives the source file, the model and some settings for how the engine should behave, and that's
+it. The first design had three parts ([ADR-01](decisions/adrs.md#adr-01-planner-plan-builder-and-runtime)): a **Planner** that read the file and proposed a plan, a **Plan
+Builder** that checked the plan and built a `MigrationPlan`, and a **Runtime** that loaded it. Review was optional
+([ADR-10](decisions/adrs.md#adr-10-one-plandraft-input-optional-review-a-state-only-plan)), so the Planner's draft could go straight through, and a trigger started the migration.
+
+On the same day, [ADR-11](decisions/adrs.md#adr-11-the-engine-uses-activerecord-and-has-built-in-target-access) turned one part around. I had wanted a core that knows no ORM, with consumers writing their own
+loaders ([ADR-06](decisions/adrs.md#adr-06-the-loader-belongs-to-the-consumer), [ADR-08](decisions/adrs.md#adr-08-no-framework-or-orm-in-the-core)). But that leaves every consumer to write connections, parent lookups and loaders, which is the
+hardest part of a migration. So the library would use ActiveRecord directly. To keep that power safe, I made one rule a
+module boundary: **the analysis stages never read rows that are already in the target database.** Only the loader
+writes rows.
+
+Then I had to decide what ranks the columns, if the analysis can't look at the target's data. My first scoring weighted
+names 0.45, types 0.25, values 0.20 and structure 0.10. Working through examples showed that a few dirty values could
+remove the obviously right column, and that one number hid why a pair won. So **ADR-12 (October 10) made names the only
+signal.** Names are split into words, words score by prefix, and values never change a ranking. I recorded the
+reasoning as sixteen small decisions, D1 to D16, under
+[ADR-12](decisions/adrs.md#adr-12-recommendations-are-ranked-by-column-names-only). I rejected suffix matching, fuzzy
+scores and a built-in abbreviation dictionary, so that every score stays explainable.
+
+Later, the "no human interaction" idea started to look like a way to an accident. The matching works on likelihood, so
+we can't be sure every mapping is right. I needed a person to decide. The review step changed three times in four days:
+
+1. ADR-10: review is optional.
+2. [ADR-13](decisions/adrs.md#adr-13-an-acknowledgement-flag-is-required-to-build) (October 10): the Builder refuses a draft unless its `acknowledgement_flag` is `true`.
+3. [ADR-14](decisions/adrs.md#adr-14-staged-methods-every-stage-boundary-is-a-contract) (October 11): the flag marked a review the library couldn't see, and any consumer could set it from code. I
+   removed it.
+
+This is where the major split came in. In the first design, the engine decided the mapping and then measured the
+values, so a wrong mapping meant the value analysis was wasted CPU time. So ADR-14 split the work into **one method per
+stage**: the header analysis recommends, a person decides the mapping, and only then are the values measured for the
+columns the person mapped. The consumer reviews the recommendations before the next call. The [README](../README.md) shows the three calls
+with the review in between.
+
+This is what made it click for me: the engine recommends, but the person owns the mapping. ADR-14 also set a rule that
+has held since: **every stage boundary is a named contract**.
+Each stage takes and returns value objects with documented fields that convert to plain JSON. The consumer sends back
+only **state** (the mapping), never **facts** (scores, counts), which are recomputed every time.
+
+**Looking back:** I designed too much before anything ran, and the first design was replaced within four days. Building
+one end-to-end path first would have been faster. But the documents made each reversal cheap, and I kept the habit of
+writing a decision down before changing a contract. I never rewrote a decision: a later ADR says what it supersedes,
+and the old one points to it.
+
+## Building it, and changing my mind
+
+The first code came on October 13 (commit `574ae0c`): the value analyzer, the entry point and the configuration. Two
+habits started there. Configuration errors are collected, so one error lists every mistake in the file. And each error
+has a stable code, named as a subject plus what is wrong with it (`unknown_setting`).
+
+After that, most of my learning came from changing my mind. Each time, the reason came from looking at the problem from
+the consumer's side:
+
+- **Foreign keys became plain columns ([ADR-15](decisions/adrs.md#adr-15-foreign-keys-are-plain-columns-lookup-deferred-rows-are-saved-through-the-model), PR #4).** A parent lookup by name (`"Acme Corp"` → `42`) looked
+  essential. But the consumer already edits value mappings, so they can map the name to the id themselves, and the
+  library can't create a missing parent anyway. The lookup added convenience, not capability, and it was the only part
+  besides the loader that read target rows.
+- **"Required" was decided four times in two days ([ADR-18](decisions/adrs.md#adr-18-stage-input-is-validated-against-the-current-file-and-schema-types-come-from-the-schema)).** First NOT NULL and no default in the database. Then the
+  model's validations. Then back to NOT NULL and no default, because `if:` conditions aren't certain. And finally the
+  exception that stands today: the timestamps a model fills itself count as a default, so nobody has to invent a source
+  column for `created_at`.
+- **A fingerprint lived for one day (PRs #5 and #6).** I added a SHA-256 of the parsed rows, so a stage could tell
+  whether the file had changed. But it made a later stage depend on an earlier result, and a consumer who only wanted
+  `run` had to go through the other stages first. I removed it. From then on, **the stages are independent public
+  calls**, and each one checks its own input.
+- **Two gems, then one ([ADR-35](decisions/adrs.md#adr-35-one-gem-with-its-adapters-a-registry-loads-the-one-the-settings-name)).**
+  I first made the core and the ActiveRecord adapter two gems
+  ([ADR-16](decisions/adrs.md#adr-16-a-framework-agnostic-core-one-distribution-per-adapter),
+  [ADR-23](decisions/adrs.md#adr-23-one-repository-folder-each-adapter-is-a-gem-that-carries-the-core)), to keep the core
+  free of ActiveRecord. In the end I shipped one gem with every adapter, the way ActiveRecord ships its database
+  adapters, and a registry loads the one the settings name.
+- **The target became a model, not a table ([ADR-26](decisions/adrs.md#adr-26-the-target-is-named-by-its-model-class), PR #12).** Naming a table kept the core free of models, but the
+  model is what decides validations, enums and associations. Naming the class answered which model to use, even under
+  single-table inheritance.
+- **SQLite was dropped ([ADR-27](decisions/adrs.md#adr-27-postgresql-only-for-the-first-release), PR #18).** SQLite treats a column's declared type and size as a hint. It accepts
+  `"abcdef"` in a `varchar(3)`. Pipeforge reports what the declared schema forbids, so on SQLite the dry run would
+  refuse rows that SQLite would load. The dry run would stop telling the truth, so it became PostgreSQL only.
+
+Building `run` (PR #7, November 3) taught me the most about what "the dry run tells the truth" really needs. Each row is
+mapped, given to a record built by the adapter, and checked twice: by the model's own `valid?`, and by the core's
+checks of the table's limits. A row that passes is written at once, in its own transaction or a savepoint, before the
+next row is checked. I didn't plan this, but it means the model's uniqueness validation sees the earlier rows of the
+same file, so two rows with the same email are caught, in a dry run too.
+
+Two mistakes from that week stayed with me:
+
+- **A typo was a real run.** `mode: :dryrun` was read as "not a dry run", and it wrote to the database. Now `mode`,
+  `offset` and `chunk_size` are checked together before anything is opened, and a wrong one raises one `ArgumentError`
+  that lists them all.
+- **Mistakes in the call are not data.** A mistake in what the consumer wrote is fixed by editing code, not handled by
+  their program. So data errors have codes, and call and configuration errors are `ArgumentError` (project rule 23).
+
+PR #19 (November 20) cleaned up the errors and the names in seven decisions ([ADR-28](decisions/adrs.md#adr-28-the-engine-reaches-the-target-through-a-target-class) to [ADR-34](decisions/adrs.md#adr-34-every-error-of-a-row-is-built-by-one-catalog)). The one I remember most
+is [ADR-33](decisions/adrs.md#adr-33-the-model-record-holds-one-error-for-each-column). A bad polymorphic type raised `NameError` and **aborted the whole run**. Now one bad cell is one failed row,
+and every error comes from one catalog (ADR-34). The same PR fixed a bug in the central promise: a dry run inside a
+transaction the consumer had already opened left its rows behind, because ActiveRecord swallowed the `Rollback`.
+Opening it with `requires_new: true` makes it a savepoint, so the undo is real.
+
+## The testing journey
+
+After building it, I still didn't have the confidence to release it to real consumers, because I hadn't tested it
+properly. I knew unit specs, but I had never designed a testing setup for a project from scratch.
+
+Until PR #10 (November 9), my specs had grown along with the code. Then I wrote down a method, and every later spec
+followed it. It became [rule 27 of the project](development/testing.md):
+
+1. **A review file first.** The cases are listed in a review file and agreed before the spec is written.
+2. **Three parts in each unit spec:** the promised contract, the behaviours for each kind of input (with our own
+   collaborators replaced by verifying doubles), and the collaboration with the real collaborators.
+3. **Never mock a third-party gem.** ActiveRecord is always real: real models on real PostgreSQL tables.
+4. **Given, when, then in the names:** the condition goes in the `context`, the outcome in the `it`.
+5. **No duplicate examples:** the same kind of input with another value is one case.
+6. **A mutation check** after the spec passes, recorded in the review file.
+
+This gave me confidence that each module works. The tokenizer spec went from 22 examples to 10, and the pair scorer
+spec from 26 to 14, because examples that took the same path were merged. At the same time, real gaps were closed. In
+`ColumnLimitsChecker`, a mutation check showed that removing the conversion of an enum value to text left every example
+passing, until I added an example with a Symbol label (PR #17).
+
+Writing specs also showed me the shape of the code. `Matcher.new` built its own tokenizer, so the spec couldn't replace
+it. So the tokenizer became a keyword argument, and I fixed the code before writing the spec. This happened again and
+again.
+
+A **PostgreSQL audit** found bugs that no example had shown. I wrote small probe tables to see what the adapter reports
+for each column type. An array column (`integer[]`) crashed both stages with `NoMethodError` (fixed in PR #15). JSON
+text in a `jsonb` column was stored as a quoted string (fixed in PR #16).
+
+Then I wanted to confirm that all the modules work together from the consumer's point of view. That's what led me to
+**end-to-end specs** (PR #30). A program runs in a separate process and requires the gem the way a real application
+does. It reads its own `config/pipeforge.yml`, creates its own tables, and moves nine employees from an old HR export,
+with a salary two zeros too large, a date not in the calendar, a department that no longer exists, a duplicate, a
+missing email and an unknown status. One spec first builds and installs the gem, so a file missing from the package is
+caught.
+
+At version 0.1.0 the suite has 839 examples (805 unit and 34 end-to-end) with no failures. Every line (1044) and every
+branch (245) of `lib/` is run by an example. I treat coverage as a floor, not a goal: coverage shows what isn't run,
+and the mutation checks show what isn't checked.
+
+## CI/CD and the release
+
+CI came on October 9, the day after the first commit. It runs StandardRB, then RSpec, on PostgreSQL 18 for every pull
+request, and `master` takes changes only through pull requests that pass.
+
+For the release, `Engine` became `Migration` ([ADR-36](decisions/adrs.md#adr-36-the-entry-point-is-pipeforgemigration), PR #31), because "engine" promised something that runs by itself,
+and Pipeforge is a library the consumer drives step by step. PR #31 also set version 0.1.0. PR #32 added the release
+workflow: it starts when a GitHub Release is published, checks that the tag is `v<version>` of the gem, runs the linter
+and the specs, waits for a reviewer's approval, and publishes through RubyGems trusted publishing, so no API key is
+stored in the repository.
 
 ## The timeline
 
@@ -40,351 +223,49 @@ the schema discovery, checks the data and loads it, and hands back every answer 
 | Oct 9 | (CI commit) | CI on every pull request to `master` |
 | Oct 10 | #2 | Matching by names only (ADR-12, ADR-13); the ADRs tracked in the repository |
 | Oct 13 | (commit `574ae0c`) | First code: the value analyzer, the engine entry point, the configuration, value mappings; ADR-14 |
-| Oct 15 | #4 | The runtime designed on paper: foreign keys as plain columns, one run entry point (ADR-15 to ADR-17) |
-| Oct 24 | #5 | The header stage, the ActiveRecord adapter, and the core and adapter as two gems (ADR-18 to ADR-22) |
+| Oct 15 | #4 | The runtime designed on paper: foreign keys as plain columns, one run entry point (ADR-15 to [ADR-17](decisions/adrs.md#adr-17-one-runtime-entry-point-checkpoints-dry-run-and-run-share-one-path)) |
+| Oct 24 | #5 | The header stage, the ActiveRecord adapter, and the core and adapter as two gems (ADR-18 to [ADR-22](decisions/adrs.md#adr-22-the-schema-holds-only-the-columns-that-can-be-given-a-source-column)) |
 | Oct 25 | #6 | The fingerprints removed: the stages become independent |
 | Nov 3 | #7 | `run`: the validation layer, then writing rows one at a time |
-| Nov 3–4 | #8, #9 | One repository folder; the boundary specs replaced by review (ADR-23, ADR-24) |
+| Nov 3–4 | #8, #9 | One repository folder; the boundary specs replaced by review (ADR-23, [ADR-24](decisions/adrs.md#adr-24-the-cores-independence-is-kept-by-review)) |
 | Nov 9 | #10 | The first unit specs written to the new discipline (the header stage) |
 | Nov 10 | #11, #12 | The README rewritten for consumers; the target named by its model (ADR-26) |
 | Nov 11 | #15 | The PostgreSQL audit's fixes: array columns, integer sizes |
-| Nov 13–15 | #16, #17 | JSON columns fixed; the column values result reworked; enum labels; `is_signed` |
+| Nov 13–15 | #16, #17 | JSON columns fixed; the column values result reworked; enum labels; `is_signed` in place of `unsigned` |
 | Nov 16 | #18 | PostgreSQL only (ADR-27) |
 | Nov 20 | #19 | One target per model, one error per column, one error catalog (ADR-28 to ADR-34) |
 | Nov 21–26 | #20 to #27 | Unit specs for the adapter on real models, the run stage, the source readers, the mapped columns, the configuration |
-| Nov 27 | #28, #29, #30 | `Engine.new` loads the header and the target; one gem with an adapter registry (ADR-35); end-to-end specs |
+| Nov 27 | #28, #29, #30 | `Engine.new` reads the header and builds the target once; one gem with an adapter registry (ADR-35); end-to-end specs |
 | Nov 29–30 | #31, #32 | `Engine` renamed `Migration` (ADR-36), version 0.1.0, guides, the release workflow |
 
-Pull request numbers #1, #3, #13 and #14 do not appear in the subjects of `master`'s commits.
-
-## Part 1. Designing on paper, and changing it three times in four days (October 8 to 11)
-
-The first commits were documents, not code: an architecture overview, an MVP scope, and eleven ADRs. The first design
-had three parts (ADR-01): a **Planner** that read the file and proposed a plan, a **Plan Builder** that checked the
-consumer's decisions and built a `MigrationPlan`, and a **Runtime** that loaded the plan. The core was meant to know no
-ORM, and consumers would write their own loaders (ADR-06, ADR-08). Validation had four states (ADR-05), and a failed
-parent lookup produced an `UnresolvedReference` object (ADR-04).
-
-The same dayer-column ali, ADR-11 turned the design around. A core that knows no ORM leaves every consumer to write connections,
-parent lookups and loaders, which is the hardest part of a migration. So the library would use ActiveRecord directly.
-To keep that power safe, one rule became a module boundary: **the analysis stages never read rows that are already in
-the target database.** Only the loader writes rows. That rule shaped what came next.
-
-If analysis can't look at the target's data, what ranks the columns? The first scoring weighted names 0.45, types 0.25,
-values 0.20 and structure 0.10, with hard gates. Working through examples showed that a few dirty values could remove
-the obviously right column, and that one number hid why a pair won. **ADR-12 (October 10) made names the only signal.**
-Names are split into words, words score by prefix, and values never change a ranking. The reasoning was recorded as
-sixteen small decisions, D1 to D16, now told under [ADR-12](decisions/adrs.md#adr-12-recommendations-are-ranked-by-column-names-only),
-each with the alternatives that were considered: suffix matching, fuzzy scores, a built-in abbreviation dictionary.
-All were rejected to keep every score explainable.
-
-The review step changed three times in four days:
-
-1. ADR-10: review is optional; the Planner's draft goes straight to the Builder.
-2. ADR-13 (October 10): with names-only ranking, a plan can be wrong, so the Builder refuses a draft unless its
-   `acknowledgement_flag` is `true`.
-3. ADR-14 (October 11): the flag marked a review the library couldn't see, and any consumer could set it from code.
-   It was removed. The design became **one method per stage**, each returning a value object, and the consumer's next
-   call is the review.
-
-ADR-14 also set the rule that has held since: **every stage boundary is a named contract**. Each stage takes and
-returns value objects with documented fields that convert to plain JSON, and the consumer sends back only **state**
-(the mapping), never **facts** (scores, counts), which are recomputed every time.
-
-**Looking back:** this phase designed too much before anything ran. The first design was replaced within four days.
-Building one end-to-end path first, and writing the decisions around it, would have been faster. But the documents
-made each reversal cheap, explicit and recorded, and the habit of writing a decision down before changing a contract
-stayed for the whole project.
-
-## Part 2. The first code and the runtime on paper (October 13 to 15)
-
-The first code (commit `574ae0c`) built the value analyzer, the engine's entry point and the configuration. Two habits
-started here. **Configuration errors are collected**, so one error lists every mistake in the file. And **each error
-has a stable code**, named as a subject plus what is wrong with it (`unknown_setting`). That naming rule is used for
-every code in the library today.
-
-PR #4 designed the runtime before writing it, in three decisions:
-
-- **ADR-15: foreign keys are plain columns.** A parent lookup by name (`"Acme Corp"` → `42`) looked essential. But
-  the consumer already edits value mappings, so they can map the name to the id themselves. The library can't create
-  a missing parent, so a failed lookup is an error either way. The lookup added convenience, not capability, and it was
-  the only part besides the loader that read target rows. Removing it also made ADR-03, ADR-04 and ADR-07 pointless.
-- **ADR-16: a framework-agnostic core**, with the ActiveRecord adapter as a separate gem.
-- **ADR-17: one runtime entry point** that takes the stage results, with a dry run and a run sharing one code path,
-  a checkpoint to resume, and failed rows written to IO objects the consumer passes in.
-
-## Part 3. The header stage, the adapter, and a fingerprint that had to go (October 24 to 25)
-
-PR #5 was the largest change of the project. It moved the reading of the file into one shared class
-(`Source::CsvReader`, ADR-19), so the rules about trimming, blank rows and row numbers hold in every stage. It built the
-header stage and the ActiveRecord adapter as two gems (ADR-16). It named the target by its table (ADR-20), so that the
-core knew no ActiveRecord idea.
-
-It also revisited the question "when is a column required?" four times in two days (ADR-18 amendments of 23 and 24
-October):
-
-1. NOT NULL and no default in the database, because the database is the source of truth.
-2. Then: the model decides, from its presence validations and its `belongs_to`, because the application loads
-   through its model.
-3. Then back: NOT NULL and no default, in the table or the model. A column is made NOT NULL on purpose, and validations
-   with `if:` conditions aren't certain.
-4. Then the exception that stands today: the timestamps a model fills itself count as a default, so a consumer never
-   has to invent a source column for `created_at`.
-
-Each reversal came from looking at a real model from the consumer's side.
-
-PR #5 also added a **fingerprint**: a SHA-256 of the parsed rows, so a stage could tell whether the file changed since
-an earlier stage. One day later, **PR #6 removed it**. A fingerprint made a later stage depend on an earlier result, and
-forced a consumer who only wanted `run` to go through the other stages first. This was a turning point: from then on,
-**the stages are independent public calls** (ADR-18 amendment of 25 October). Each one checks its own input against
-the current file and schema, and whether the file changed between calls is the consumer's question.
-
-## Part 4. Building `run` in layers (November 3)
-
-PR #7 built `run` in two layers, in one pull request with a commit for each.
-
-**The validation layer.** Each row is mapped (`RowTransformer`), given to a record built by the adapter, and checked on
-two levels: the model's own `valid?`, and the core's checks of the table's limits (`SchemaChecker`), on the values the
-record holds after the model's callbacks. Three decisions made in this layer shaped the rest of the project:
-
-- **The core stopped judging types itself.** It had its own patterns for numbers, dates and booleans (`TypeChecker`).
-  They were replaced by asking the adapter to cast the value the way the model would (`cast_text`, now `cast_value`).
-  The column values stage and the run now see the same value.
-- **The limits are written once,** in `ColumnLimitsChecker`, used by both stages, so they can't disagree about a
-  limit.
-- **The consumer's block gets each chunk's failed rows**, and the library writes no file. The IO objects of ADR-17 were
-  dropped.
-
-**Loading, one row at a time.** A row that passes is written before the next is looked at, in its own transaction, or a
-savepoint inside a dry run's outer transaction. This has a consequence nobody planned for: the model's uniqueness
-validation now sees earlier rows of the same file, so two rows with the same email are caught, in a dry run too. A row
-the database refuses is undone alone and becomes a failed row with `origin: :database`.
-
-Two things found while building it:
-
-- **A typo was a real run.** `mode: :dryrun` (or the string `"dry_run"`) was read as "not a dry run" and wrote to the
-  database. Now `mode`, `offset` and `chunk_size` are checked together, before anything is opened, and a wrong one
-  raises one `ArgumentError` that lists them all.
-- **Mistakes in the call are not data.** The configuration's eight error codes became a plain `ArgumentError`. A
-  mistake in what the consumer wrote is fixed by editing code, not handled by their program. This became project rule
-  23: data errors have codes, call and configuration errors are `ArgumentError`.
-
-The same PR renamed the "value stage" to the **column values stage** and made it keep **every distinct value**. The
-earlier cap of 1,000 values could hide the one value the consumer needed to map, and paging can't work when a value in
-the last row still changes the lists. The cost, memory that grows with the number of distinct values, is documented
-for the consumer.
-
-## Part 5. One folder, and the boundary moves from specs to review (November 3 to 4)
-
-PR #8 merged the two gem folders into one repository folder with one spec suite, and a gemspec for each adapter that
-carried the core (ADR-23). Two specs enforced the core's independence: one loaded the core alone in a fresh process,
-one scanned the core's code for `ActiveRecord` and `ActiveSupport`. PR #9 deleted both (ADR-24). They checked an
-implementation rule, not anything a consumer sees, and the scan could only find the names it was given, never a call
-such as `blank?`. In their place came a spec that runs a consumer's program in a new Ruby process and requires the gem
-the way an application does.
-
-## Part 6. A discipline for specs (November 9)
-
-Until PR #10 the specs had grown with the code. PR #10 rewrote the header stage's specs to a written method, and every
-later spec followed it. The method, which became [rule 27 of the project](development/testing.md):
-
-1. **A review file first.** Before a spec is written, its cases are listed in a review file
-   (`docs/planning/spec-cases/<module>.md`) and agreed.
-2. **Three parts in each unit spec:** the promised contract, the behaviours for each kind of input (with our own
-   collaborators replaced by verifying doubles with scripted answers), and the collaboration with the real
-   collaborators, to prove the chain works.
-3. **Never mock a third-party gem.** ActiveRecord is always real: real models on real PostgreSQL tables.
-4. **Given, when, then in the names:** the condition is in the `context`, the outcome in the `it`.
-5. **No duplicate examples:** the same kind of input with another value is one case.
-6. **A mutation check** after the spec passes, recorded in the review file.
-
-The effect shows in numbers. The tokenizer spec went from 22 examples to 10, and the pair scorer spec from 26 to 14,
-because examples that took the same path as another were merged. At the same time, real gaps were closed. The pair
-scorer had no example for "a penalty larger than the score gives 0" or "a token inside another but not at its start
-scores 0". And in `ColumnLimitsChecker`, a mutation check showed that removing the conversion of an enum value to text
-left every example passing, until an example with a Symbol label was added (PR #17).
-
-The matcher spec also exposed a design smell. `Matcher.new` built its own tokenizer, so the spec couldn't replace it,
-and the tokenizer became a keyword argument with no default. This pattern recurs through the project: writing the spec
-showed the shape of the code, and the code was fixed first.
-
-## Part 7. Naming the target, and the PostgreSQL audit (November 10 to 16)
-
-**PR #12 reversed ADR-20 after 25 days** (ADR-26). The target was a table so that the core knew nothing of models, but
-the model is what decides validations, enums and associations, and naming a table left two questions open: which
-model to use when several share a table, and which class under single-table inheritance. Naming the class answered
-both.
-
-Then came a **PostgreSQL audit** (on the branch `audit-postgresql`). Every adapter spec was run on PostgreSQL, and
-small probe tables were written to see what the adapter reports for each column type and each kind of database
-refusal. It found:
-
-- **F1, an array column crashed the engine.** ActiveRecord reports `integer[]` as `integer`. The cast gives an Array,
-  and the integer limit check called `between?` on it. Both stages raised `NoMethodError` for the whole file. Array
-  columns are now left out of the schema (PR #15, an amendment of ADR-22).
-- **F2, JSON text was stored as a JSON string.** `{"a":1}` in a `jsonb` column was stored as the quoted string
-  `"{\"a\":1}"`. The adapter now decodes the text as JSON (PR #16).
-- **F4, `ActiveModel::RangeError` escaped `load`.** PR #15 first rescued it, then removed the rescue in the same PR: the
-  limit checks before `load` already report the number, so the rescue answered the same case twice.
-- **F8, SQLite refused valid `bigint` values.** It was fixed with a SQLite-only rule, and that raised a bigger
-  question.
-
-**ADR-27 (PR #18) dropped SQLite.** SQLite treats a column's declared type and size as a hint: it accepts `"abcdef"` in
-a `varchar(3)` and `abc` in an integer column. Pipeforge reports what the declared schema forbids, so on SQLite it
-would refuse rows that SQLite would load, and the dry run would no longer tell the truth. The specs and CI moved to
-PostgreSQL only, with a second database for a model kept in another database. The SQLite rule and the sample console
-built on SQLite were removed.
-
-## Part 8. What a consumer reads in a result (November 13 to 15)
-
-PRs #16 and #17 reworked the result of the column values stage around one question: what does a person building a
-value mapping need to see?
-
-- **`casted_to` on every listed value.** ActiveRecord casts `N/A` in a decimal column to `0.0` and `abc` in an integer
-  column to `0`, and the row loads. Rejecting such values was considered and turned down: the dry run would then report
-  something a real run wouldn't do. Instead every listed value shows what the model makes of it, and a person sees
-  `N/A -> 0.0` before the run.
-- **`mapped_value` and `mapping_applied`.** A value that doesn't fit and has no mapping still needs one. A value that
-  doesn't fit and has a mapping has the wrong mapping.
-- **`CastResult`.** The adapter answers whether it could cast a value, separately from the value. Without that, the
-  JSON `null`, which casts to `nil`, couldn't be told apart from a text the type can't read.
-- **Enums are labels.** ActiveRecord's enum cast turned the stored number `1` into the label `"placed"` but left the
-  text `"1"` alone, so the same value showed two ways. Now an enum column accepts its labels only, in both stages.
-- **`is_signed`** replaced `unsigned`, which was `false` for every column that isn't an integer and read as a fact about
-  columns that have no sign.
-- **`ResolvedMappedColumn`.** The engine used to write the type and limits into the consumer's own Hash. Now it builds
-  a value object for each entry and never changes what the consumer gave.
-
-## Part 9. The adapter, the errors and the names (November 17 to 20)
-
-PR #19 carried seven decisions (ADR-28 to ADR-34). Each came from a concrete problem:
-
-- **ADR-28: one target class.** The adapter was a shared object behind a module, and it handed out a second "model
-  adapter" for each model, so the schema, the casting and the records of one model were split between two objects. Now
-  each migration builds one target for its model.
-- **ADR-29: a name ends in `_name`.** `source_column` held the text `"Mail"` while `target_column` held an object. Every
-  public field was renamed once, before release (`target_model_name:`, `source_column_name:`).
-- **ADR-30: a failed row shows what the record held.** It used to show the mapped text of the file, so a failed row
-  could disagree with its own errors, which were found on the cast values. A wrapper class, `RowCandidate`, that
-  repeated the record's methods was dissolved.
-- **ADR-33: one error for each column.** A bad polymorphic type (a class name that is no model) raised `NameError` out
-  of the parent preload and **aborted the whole run**. Now the target never gives the record a value it can't hold;
-  it adds `value_not_accepted` instead, and one bad cell is one failed row.
-- **ADR-34: one error catalog.** The sentences of a row's errors were written in four classes, and ActiveRecord's text
-  was passed through as the message. Now every error comes from `ErrorCatalog::ERRORS`, has seven fields, and keeps the
-  model's or database's text as `native_message`. PR #20 made the error a `ColumnError` that only the catalog can build.
-
-PR #19 also fixed a bug that hit the central promise directly. **A dry run inside a transaction the consumer had
-already opened left its rows behind.** The dry run's transaction only joined the consumer's, and ActiveRecord swallowed
-the `Rollback` without undoing anything. Opening it with `requires_new: true` makes it a savepoint, so the undo is
-real.
-
-## Part 10. Unit specs everywhere (November 21 to 26)
-
-PRs #20 to #27 moved every remaining spec to the method of Part 6, from the lowest component of each stage up.
-
-- **The adapter on real models (#20).** A spec helper, `define_model`, creates a small table and a model inside each
-  example, named for the one fact it shows (`ModelWithUnsignedInteger`). The first version used PostgreSQL temporary
-  tables, but ActiveRecord doesn't find a temporary table among the database's tables and reads no primary key from it,
-  so the helper makes ordinary tables and drops them. The old model record spec, which stubbed `save!` to fake database
-  errors, was deleted. Each refusal (a unique index, NOT NULL, a foreign key, a check constraint) is now a real one.
-- **The run stage (#21).** The collaboration part of `ChunkProcessor` runs a chunk of four real rows (one passes, one
-  fails the schema, one fails the model, one fails the table) and compares the whole result. Writing the spec showed
-  that a failed row hid columns an error could be about, and it was changed to show every column of the record (an
-  amendment of ADR-31).
-- **The source readers (#23, #24).** Writing the reader's spec found that a first data row with more cells than the
-  header made `headers` return an invented Symbol such as `:column_3` among the names. Now it stops with
-  `source_row_too_long`. Three source error classes with one shape became one class, `Source::Error`.
-- **The mapped columns (#25).** One class, `MappedColumns`, replaced a validator and three engine helpers. Writing it
-  found that a misspelled `value_maping:` key was silently ignored, and the mapping lost. Now a wrong shape is an
-  `ArgumentError` that names every mistake.
-- **The configuration (#26).** Every `ArgumentError` sentence moved to one place, `ArgumentMessages`, and the specs
-  compare a message with the repository's call, so no sentence is copied into a spec.
-
-One rule was retired along the way. A `# contract only` comment marked examples that no mutation failed, so that they
-weren't deleted after a mutation check. PR #25 removed the mark: a mutation check only samples a spec and never decides
-which examples exist.
-
-## Part 11. Toward the release (November 22 to 30)
-
-- **#22** removed `source_identifier` from the results: it only repeated what the consumer passed in.
-- **#28** made `Engine.new` read the header and build the target once. Before, each stage did it on first use, which
-  spread the same errors over three methods. A broken header now stops before the database is asked anything.
-- **#29** shipped **one gem** with every adapter, the way ActiveRecord ships its database adapters (ADR-35). The
-  setting `target.adapter` names the adapter, and it is loaded when the gem is required, so a missing library stops the
-  application at boot.
-- **#30** replaced the integration specs with **end-to-end specs**. A program in a new process requires the gem the way an
-  application does, reads its own `config/pipeforge.yml`, creates its own tables, moves nine employees from an old HR
-  export (with a salary two zeros too large, a date not in the calendar, a department that no longer exists, a
-  duplicate, a missing email and an unknown status) and prints a JSON report that the spec reads. One spec first builds
-  and installs the gem and runs a program against the installed copy, which catches a file missing from the package.
-- **#31** renamed `Engine` to `Migration` (ADR-36): "engine" promised something that runs by itself, and Pipeforge is
-  a library the consumer drives step by step. It set version 0.1.0, wrote a guide for each stage, and moved contributor
-  notes to `CONTRIBUTING.md`.
-- **#32** added the release workflow. It starts when a GitHub Release is published, checks that the tag is
-  `v<version>` of the gem, runs the linter and the specs, waits for a reviewer's approval, and publishes through
-  RubyGems trusted publishing, so no API key is stored in the repository.
-
-## The hard problems
-
-**Making the dry run tell the truth.** The central promise is that a dry run fails exactly where a run would. That
-needed one code path with two transaction layouts, a savepoint for each row so that one refusal doesn't poison the
-dry run's transaction, rows written as they pass so that uniqueness is seen, and `requires_new` so that a dry run
-nested in the consumer's transaction really rolls back. It also meant **not** rejecting values that ActiveRecord would
-load (`abc` → `0`), and showing them instead.
-
-**Where the truth about a column lives.** The table says NOT NULL; the model says `validates :presence`; the model can
-override a type with `attribute`; Rails fills timestamps itself. "Required" was decided four times before it settled.
-The rule today: the column's own NOT NULL and default, plus the timestamps the model fills, and types from the model.
-
-**Values that are not what they look like.** JSON text stored as a quoted string, enum labels against the numbers stored
-for them, `1e9999` read as infinity, `999.999` rounded to `1000.00` in a column of scale 2 and gaining a digit, an
-array column reported as its element type. Each was found by testing against a real PostgreSQL and fixed at the
-adapter or in `ColumnLimitsChecker`.
-
-**Keeping the core free of ActiveRecord.** It took five decisions (ADR-16, ADR-19, ADR-23, ADR-28, ADR-35) to settle the
-form: one gem, a registry, a target class with a small contract. The goal never changed; the packaging did.
-
-**Errors a program can trust.** Errors were scattered, worded differently for the same fault, and sometimes aborted the
-run. The end state: one catalog, seven fields, at most one error for each column, stable codes, and raised data errors
-kept apart from call mistakes.
-
-## How quality was kept
-
-- **Contract first.** A change to a contract came with an ADR or a dated amendment, and the docs and specs changed in
-  the same pull request. During the build a decision was never rewritten: a later ADR said what it superseded, and
-  the old one pointed to it. For the first release the record was retold as one story that matches the code, with
-  each decision's status.
-- **Structure before logic.** For a feature that adds classes or changes a contract, a plan file showed the signatures,
-  the doc comments, the steps as pseudocode and a diagram of each flow, and was approved before any logic was written.
-  Some of those plans were replaced by a better one before they were built (a `SetAside` object gave way to one error
-  for each column).
-- **Specs that check promises.** Review files, three parts in each unit spec, verifying doubles for our own classes,
-  never a double for ActiveRecord, and mutation checks. 805 unit examples and 34 end-to-end examples today.
-- **Full coverage as a floor, not a goal.** Every line (1044) and every branch (245) of `lib/` is run by an example,
-  measured by `script/coverage.rb`. Coverage shows what isn't run; the mutation checks show what isn't checked.
-- **CI on every pull request,** on PostgreSQL 18: StandardRB, then RSpec. `master` takes changes only through pull
-  requests that pass.
-- **Rules for the code** that a reviewer can check: keyword arguments everywhere, a text that names something ends in
-  `_name`, one implementation for each check and each message, errors collected before raising, plain loops over clever
-  chains, and comments that say why, never what.
-
-On 23 November the suite had 936 examples, of which 412 were older specs still in `spec/pipeforge/`. As each component
-got its unit spec, the old specs it replaced were deleted, and the last ones went in PR #30. At version 0.1.0 the
-suite has 839 examples, every one in `spec/unit` or `spec/end_to_end`, with no failures.
-
-## What would be done differently, and the real risks
+## What I would do differently, and the real risks
 
 - **Build the first end-to-end path sooner.** The first design was replaced within four days.
 - **The central promise rests on a few data sets.** The dry run and the run are compared in the unit specs of the run
   and in one end-to-end story. More data shapes would make it stronger.
-- **No users and no second adapter.** The target contract is a public API from the first release and has only been
+- **No users and no second adapter.** The target contract is a public API from the first release, and it has only been
   tested against ActiveRecord.
-- **Name matching will miss things.** Determinism was chosen over recall, and how often that hurts hasn't been
-  measured. The consumer-configured synonyms of ADR-12 aren't built yet.
-- **The lenient cast is shown, not removed.** A careless review screen could still let `N/A` load as zero.
-- **Row-by-row loading is slow,** and no speed has been measured. Batch loading is designed but not built.
+- **Name matching will miss things.** I chose determinism over recall, and I haven't measured how often that hurts. The
+  consumer-configured synonyms of ADR-12 aren't built yet.
+- **The lenient cast is shown, not removed.** Pipeforge shows the cast result for review (see
+  [measuring values](../guides/measuring-values.md)), but a careless review
+  screen could still let `N/A` load as zero.
+- **Row-by-row loading is slow,** and I haven't measured it. Batch loading is designed but not built.
 - **PostgreSQL only** limits who can use it.
+
+## What I learnt
+
+- **Design modules with their own responsibilities, so they are easy to test and extend.** When `Matcher.new` built
+  its own tokenizer, the spec couldn't replace it. The spec showed me the design problem before any user did.
+- **Testing is a bigger part of the work than building.** The PostgreSQL audit and the mutation checks found bugs that
+  the code alone never showed me.
+- **Start small and end to end, instead of planning for longer.** My first design was replaced within four days.
+- **Think from the consumer's point of view.** Every change to "required", and the removal of the fingerprint, came
+  from looking at the problem from the consumer's side.
+- **CI/CD with GitHub Actions, and why versioning exists.** CI ran from the second day, and the release checks that the
+  tag matches the gem's version.
+- **Mainly, why things were invented and what pain they solve.** Knowing that helped me pick up CI/CD, versioning and
+  type checking much faster.
 
 ## Where to look
 
