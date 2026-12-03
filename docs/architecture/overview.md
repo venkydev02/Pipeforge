@@ -218,7 +218,7 @@ sequenceDiagram
     Cfg-->>PF: settings, or one ArgumentError with every mistake
     PF->>Reg: resolve(name: Configuration.target.adapter)
     Reg->>AR: require the adapter's file
-    AR->>AR: gem "activerecord", ">= 8.0", "< 9"; require "active_record"
+    AR->>AR: gem "activerecord", ">= 8.0", "< 9", then require "active_record"
     AR-->>Reg: loaded, or LoadError naming the adapter
     Reg-->>PF: Pipeforge::ActiveRecordTarget
     PF->>Mig: install_target(target_class:)
