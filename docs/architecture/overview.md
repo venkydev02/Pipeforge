@@ -89,6 +89,27 @@ flowchart TD
 
 Source analysis and target schema reading are independent and may run concurrently.
 
+### 2.1 The target contract and the adapter registry
+
+The gem loads in a fixed order, so a wrong setting or a missing library stops the application as it boots, and not at the first migration (ADR-35):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as Application
+    participant Core as pipeforge core
+    participant Reg as Adapter registry
+    participant AR as ActiveRecord
+
+    App->>Core: require "pipeforge"
+    Core->>Reg: read target.adapter from the settings
+    Reg->>Reg: is the adapter name known?
+    Reg->>AR: require "active_record"
+    AR-->>Reg: loaded
+    Reg-->>Core: adapter ready
+    Core-->>App: gem loaded, first migration can run
+```
+
 ---
 
 ## 3. Stage Responsibilities

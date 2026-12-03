@@ -5,6 +5,7 @@ CLAUDE.md
 
 
 docs/*
+!docs/journey.md
 !docs/architecture/
 docs/architecture/*
 !docs/architecture/overview.md
